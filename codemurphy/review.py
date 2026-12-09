@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from .config import RUBRIC, SEVERITIES
 from .context import select_refs
-from .diff import make_batches
+from .diff import make_batches, scan_coverage, scan_lines
 from .providers import ModelError, call
 from .redact import redact
 
@@ -276,7 +276,7 @@ def _result(content, anchors, refs, config, source):
     return accepted, rejected, filtered
 
 
-def _static(batches, config):
+def _static(lines, config):
     if "security" not in config.categories or config.min_severity == "critical":
         return []
     return [_issue(line.path, "RIGHT", line.number, line.text, "security", "high", 1.0,
@@ -288,7 +288,7 @@ def _static(batches, config):
                        "impact": "If it is a valid credential, people with repository access can recover it from Git history.",
                        "verification": "Check whether the value is a real credential without reposting it, then confirm the application reads it from the approved secret store."
                    } if config.structured_comments else None)
-            for batch in batches for line in batch if line.kind == "+" and line.secret]
+            for line in lines if line.kind == "+" and line.secret]
 
 
 def merge_findings(findings):
@@ -451,6 +451,9 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
                source=None, pr_text=None, warnings=()):
     started = time.perf_counter()
     batches, coverage = make_batches(files, config)
+    if static_only:
+        # The model budgets do not limit a deterministic scan: report what the scan covered.
+        coverage = scan_coverage(files, config)
     used_refs = set()
     packs = []
     context_trace = []
@@ -487,7 +490,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
                        "matched_paths": matching} for index, patterns, _, matching in rules],
             "reviewers": {},
         })
-    results = {"static": _static(batches, config)}
+    results = {"static": _static(scan_lines(files, config), config)}
     stats = {}
     verification = None
     if models:

@@ -231,9 +231,14 @@ modelo encontrou.
 ## Desenvolvimento
 
 ```bash
+python3 -m pip install '.[dependency-audit]'   # the dependency tests need ruamel.yaml
 python3 -m unittest discover -s tests -v
 python3 -m codemurphy benchmark examples/benchmark/suite.json --static-only
 ```
+
+A checagem determinística de credenciais lê todas as linhas dos arquivos
+não excluídos, sem os limites de lote e de tamanho dos modelos. Com
+`--static-only`, a cobertura informa o que essa checagem leu.
 
 Endpoints compatíveis com saídas estruturadas, como Ollama, podem usar
 `json_schema: true` no modelo. O esquema exige a lista `findings` na

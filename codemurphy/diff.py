@@ -132,6 +132,34 @@ def from_unified(diff):
     return files
 
 
+def _excluded(file, config: Config):
+    names = [file.path, file.previous_path] if file.previous_path is not None else [file.path]
+    return any(config.excluded(path) or redact(path) != path for path in names)
+
+
+def scan_lines(files, config: Config):
+    """Every line of every eligible file, with no model budget applied.
+
+    Deterministic checks must see the whole diff: a credential in a line that
+    the model budget left out, or in a line too long for one batch, is still a
+    credential.
+    """
+    return tuple(line for file in files if not _excluded(file, config) for line in file.lines)
+
+
+def scan_coverage(files, config: Config):
+    """Coverage of a deterministic scan, which has no batch or size budget."""
+    eligible = [file for file in files if not _excluded(file, config)]
+    total = sum(file.expected for file in eligible)
+    scanned = sum(line.changed for file in eligible for line in file.lines)
+    truncated = sum(file.incomplete for file in eligible)
+    return {"files": len(files), "excluded_files": len(files) - len(eligible),
+            "unreviewable_files": sum(file.missing for file in eligible),
+            "incomplete_patches": truncated, "eligible_lines": total, "reviewed_lines": scanned,
+            "omitted_lines": max(0, total - scanned), "batches": 0,
+            "partial": scanned != total or bool(truncated)}
+
+
 def make_batches(files, config: Config):
     batches, batch = [], []
     spent = size = reviewed = total = excluded = missing = truncated = 0
@@ -142,8 +170,7 @@ def make_batches(files, config: Config):
         batch, size = [], 0
 
     for file in files:
-        names = [file.path, file.previous_path] if file.previous_path is not None else [file.path]
-        if any(config.excluded(path) or redact(path) != path for path in names):
+        if _excluded(file, config):
             excluded += 1
             continue
         total += file.expected
