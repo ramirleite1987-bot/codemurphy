@@ -87,6 +87,12 @@ def match_path(path, pattern):
     return bool(re.fullmatch("".join(replacements.get(p, re.escape(p)) for p in pieces), path))
 
 
+# Reasoning effort a model may be asked for. Reasoning tokens count against
+# max_output_tokens, so a reasoning model left at its default can end a batch
+# at the output limit before it writes the review.
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+
+
 @dataclass(frozen=True)
 class Model:
     id: str
@@ -101,6 +107,7 @@ class Model:
     json_mode: bool
     json_schema: bool
     temperature: float | None
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -167,7 +174,8 @@ class Config:
 
 def _model(value):
     m = obj(value, "id provider model base_url api_key_env input_usd_per_million "
-                   "output_usd_per_million max_output_tokens token_parameter json_mode json_schema temperature", "model")
+                   "output_usd_per_million max_output_tokens token_parameter json_mode json_schema temperature "
+                   "reasoning_effort", "model")
     identifier = string(m.get("id"), "model.id", 64)
     if not LABEL.fullmatch(identifier) or identifier in {"static", "combined", "published-primary"}:
         raise ConfigError("Invalid or reserved model.id")
@@ -213,13 +221,18 @@ def _model(value):
         raise ConfigError("model.json_mode and model.json_schema are booleans for OpenAI-compatible endpoints")
     temperature = (number(m["temperature"], "model.temperature", 0, 1 if anthropic else 2)
                    if "temperature" in m else None)
+    effort = m.get("reasoning_effort")
+    if effort is not None and (anthropic or effort not in REASONING_EFFORTS):
+        raise ConfigError("model.reasoning_effort must be one of " + ", ".join(REASONING_EFFORTS) +
+                          " and is only for OpenAI-compatible endpoints and OpenRouter")
     prices = []
     for name in ("input_usd_per_million", "output_usd_per_million"):
         prices.append(number(m[name], f"model.{name}", 0, 1_000_000) if name in m else None)
     if (prices[0] is None) != (prices[1] is None):
         raise ConfigError("Set both per-million prices or leave both unset")
     return Model(identifier, provider, string(m.get("model"), "model.model", 180), url,
-                 key_env, *prices, integer(m.get("max_output_tokens", 2400), "max_output_tokens", 256, 16000), param, json_mode, json_schema, temperature)
+                 key_env, *prices, integer(m.get("max_output_tokens", 2400), "max_output_tokens", 256, 16000), param, json_mode, json_schema, temperature,
+                 effort)
 
 
 def _paths(value):

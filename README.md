@@ -130,6 +130,10 @@ seleciona um ID do diff e linhas numeradas do contexto. O CodeMurphy resolve
 as citações a partir da entrada original, exige o comportamento antes da
 mudança e rejeita referências fora do lote. Os relatórios registram códigos
 de rejeição em `rejected_reasons`, sem guardar o texto descartado.
+Em modelos com raciocínio, os tokens de raciocínio contam em `max_output_tokens`.
+Use `reasoning_effort` (`none`, `minimal`, `low`, `medium` ou `high`) para
+limitá-lo; no OpenRouter o texto do raciocínio não volta na resposta. A opção
+não existe para a API da Anthropic.
 Configure `json_mode: true` no modelo quando o endpoint compatível aceitar
 `response_format: json_object` (por exemplo, Ollama).
 Os relatórios separam linhas preparadas, arquivos excluídos, lotes que

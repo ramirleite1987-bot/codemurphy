@@ -58,6 +58,11 @@ def call(model, system, data, timeout, *, schema=None):
             payload["response_format"] = {"type": "json_object"}
         if model.provider == "openrouter":
             payload["provider"] = {"zdr": True, "data_collection": "deny", "require_parameters": True}
+            if model.reasoning_effort is not None:
+                # exclude: the reasoning text is not needed and must not end up in the reply.
+                payload["reasoning"] = {"effort": model.reasoning_effort, "exclude": True}
+        elif model.reasoning_effort is not None:
+            payload["reasoning_effort"] = model.reasoning_effort
         path = "/chat/completions"
     try:
         result = json_request(model.base_url + path, method="POST", headers=headers,
