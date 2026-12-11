@@ -5,7 +5,7 @@ import hashlib
 import re
 
 from .config import SHA, repo_name, safe_path, sensitive_path
-from .context import MAX_CONTEXT_BYTES, project_excerpts, reference
+from .context import MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, project_excerpts, reference
 from .diff import parse_patch
 from .http import RequestError, json_request
 from .render import comment, markdown
@@ -83,7 +83,7 @@ class GitHub:
                 elif entry["type"] != "blob" or entry["mode"] not in ("100644", "100755"):
                     raise GitHubError("Context path must be a regular file")
             if entry.get("size", 0) > limit:
-                raise GitHubError("Context file exceeds its size limit")
+                raise GitHubError("Context file exceeds its size limit", 413)
             data = self.request(f"{root}/blobs/{current}")
             if data["encoding"] != "base64" or data.get("sha") != current or data["size"] > limit:
                 raise GitHubError("Invalid or oversized context blob")
@@ -253,6 +253,10 @@ def github_refs(api, context_api, pull, config):
         try:
             raw = api.blob(pull.repo, pull.base, path)
         except GitHubError as exc:
+            if exc.status == 413:
+                # A whole file over the limit is left out; context.excerpts can still send part of it.
+                warnings.append(f"Project context over {MAX_CONTEXT_BYTES} bytes, left out: {path}")
+                continue
             if exc.status != 404:
                 raise
             warnings.append(f"Project context missing at the base commit: {path}")
@@ -260,7 +264,7 @@ def github_refs(api, context_api, pull, config):
         refs.append(reference(f"project:{i}", pull.repo, pull.base, path, raw))
     def read_blob(path):
         try:
-            return api.blob(pull.repo, pull.base, path)
+            return api.blob(pull.repo, pull.base, path, limit=MAX_EXCERPT_SOURCE_BYTES)
         except GitHubError as exc:
             if exc.status != 404:
                 raise

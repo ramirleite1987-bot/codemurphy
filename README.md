@@ -78,7 +78,9 @@ GitHub requer `CODEMURPHY_CONTEXT_TOKEN` de leitura, ou um token que já
 tenha acesso; no Action, passe `context-token`. O CodeMurphy escolhe
 trechos relevantes por lote e verifica as citações retornadas pelo modelo.
 Contexto opcional do próprio projeto ausente gera aviso; arquivos
-explicitamente ligados devem estar acessíveis.
+explicitamente ligados devem estar acessíveis. Um arquivo de `context.files`
+com mais de 32 000 bytes fica de fora com um aviso; para usar parte dele,
+aponte um trecho com `context.excerpts`, que aceita arquivos de até 1 MB.
 
 Para enviar um trecho específico do commit base, use `context.excerpts`.
 O exemplo abaixo inclui até 15 linhas, a partir de uma âncora única no

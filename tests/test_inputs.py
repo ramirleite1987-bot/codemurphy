@@ -104,7 +104,7 @@ class InputsTests(unittest.TestCase):
             self.assertEqual([ref.path for ref in unrelated], ["README.md"])
             pull = SimpleNamespace(repo="owner/project", base=base)
 
-            def blob(repo, commit, path):
+            def blob(repo, commit, path, limit=None):
                 self.assertEqual((repo, commit), ("owner/project", base))
                 return raw if path == "payment.py" else b"retry payment charge"
 

@@ -9,6 +9,8 @@ from .gitlocal import GitError, blob_at, commit_at
 from .redact import redact
 
 MAX_CONTEXT_BYTES = 32000
+# An excerpt sends at most 40 lines, so the file it is cut from may be larger.
+MAX_EXCERPT_SOURCE_BYTES = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -29,8 +31,8 @@ class Reference:
         return {**origin, "start_line": self.start_line, "text": self.text}
 
 
-def reference(identifier, repo, commit, path, blob, private=False):
-    if b"\0" in blob or len(blob) > MAX_CONTEXT_BYTES:
+def reference(identifier, repo, commit, path, blob, private=False, limit=MAX_CONTEXT_BYTES):
+    if b"\0" in blob or len(blob) > limit:
         raise GitError("Context must be bounded UTF-8 text")
     try:
         value = blob.decode("utf-8")
@@ -49,7 +51,7 @@ def project_excerpts(config, repo, base, read_blob):
         if raw is None:
             warnings.append(f"Project excerpt file unavailable at the base commit: {redact(path)} (excerpt {i})")
             continue
-        ref = reference(f"project:excerpt:{i:02d}", repo, base, path, raw)
+        ref = reference(f"project:excerpt:{i:02d}", repo, base, path, raw, limit=MAX_EXCERPT_SOURCE_BYTES)
         lines = ref.text.split("\n")
         hits = [j for j, line in enumerate(lines) if excerpt.anchor in line]
         if len(hits) != 1:
@@ -67,10 +69,10 @@ def local_refs(config, root, base, remote=None):
         try:
             refs.append(reference(f"project:{i}", "project", base, path, blob_at(root, base, path)))
         except GitError:
-            warnings.append(f"Project context unavailable: {redact(path)}")
+            warnings.append(f"Project context unavailable or over {MAX_CONTEXT_BYTES} bytes: {redact(path)}")
     def read_blob(path):
         try:
-            return blob_at(root, base, path)
+            return blob_at(root, base, path, limit=MAX_EXCERPT_SOURCE_BYTES)
         except GitError:
             return None
     excerpts, excerpt_warnings = project_excerpts(config, "project", base, read_blob)
