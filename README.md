@@ -197,6 +197,25 @@ A cada novo push, a Action revisa só os arquivos do PR alterados desde a
 `incremental: 'false'` para revisar o PR inteiro sempre. Veja [modos de
 revisão](docs/review-modes.md).
 
+### Revisão rápida e sem repetição
+
+Para manter a revisão curta e evitar reprocessar o mesmo PR, configure em
+`review`:
+
+- `deadline`: segundos para toda a revisão por modelos. Cada chamada usa o
+  menor valor entre `timeout` e o tempo restante, e nenhuma chamada começa
+  com menos de 5 segundos sobrando. `0` (padrão) desliga.
+- `max_changed_lines`: acima desse total de linhas alteradas, o PR recebe só
+  a checagem determinística e o resumo explica por quê.
+- `skip_bots`: pula PRs abertos por contas de bot (Dependabot, Renovate).
+- `skip_label`: pula PRs com esse rótulo, por exemplo `skip-codemurphy`.
+- `max_reviews_per_hour`: no máximo essa quantidade de revisões publicadas
+  por PR na última hora; as demais execuções terminam sem chamar modelos.
+
+Para menos ruído, suba `min_severity` para `high` e reduza `max_comments`.
+A Action usa o `python3` do runner quando ele é 3.11 ou mais novo, sem
+baixar Python; use `system-python: 'false'` para sempre usar setup-python.
+
 O modo padrão é `comment`. Para aprovar ou solicitar mudanças de acordo com
 uma revisão completa e verificada, selecione `approve-reject`. Os dois modos
 exigem publicação explícita. Veja [modos de revisão](docs/review-modes.md).

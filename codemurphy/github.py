@@ -122,6 +122,10 @@ class Pull:
     text: str
     target: _PullTarget | None = None
     diff_base: str | None = None
+    author: str = ""
+    author_is_bot: bool = False
+    labels: tuple[str, ...] = ()
+    changed_lines: int = 0
 
     @property
     def endpoint(self):
@@ -241,8 +245,14 @@ def snapshot(api, repo, number, *, expected_head=None, expected_base=None, trust
             raise GitHubError("PR changed while reading the diff; rerun on the current PR")
         title = metadata.get("title") or ""
         body = metadata.get("body") or ""
+        user = metadata.get("user") or {}
+        author = user.get("login") if isinstance(user.get("login"), str) else ""
+        labels = tuple(x["name"] for x in metadata.get("labels") or [] if isinstance(x, dict) and isinstance(x.get("name"), str))
+        changed = sum(p.expected for p in patches if isinstance(p.expected, int))
         return Pull(repo, number, base, head, tuple(patches), (title + "\n\n" + body)[:12000],
-                    target=target, diff_base=diff_base)
+                    target=target, diff_base=diff_base, author=author,
+                    author_is_bot=user.get("type") == "Bot" or author.casefold().endswith("[bot]"),
+                    labels=labels, changed_lines=changed)
     except (TypeError, ValueError, KeyError, AttributeError):
         raise GitHubError("Invalid GitHub PR metadata or file response") from None
 
@@ -318,6 +328,25 @@ def already_reviewed(api, pull, publisher, *, event="COMMENT"):
         if len(reviews) < 100:
             return matches_latest
     raise GitHubError("Too many existing reviews to deduplicate safely")
+
+
+def reviews_since(api, pull, publisher, since_iso):
+    """How many CodeMurphy reviews the publisher submitted on this PR at or after `since_iso`."""
+    count = 0
+    for page in range(1, 11):
+        reviews = api.request(f"{pull.endpoint}/reviews?per_page=100&page={page}")
+        if not isinstance(reviews, list):
+            raise GitHubError("Invalid GitHub review list")
+        for review in reviews:
+            if (review.get("user") or {}).get("login", "").casefold() != publisher.casefold():
+                continue
+            submitted = review.get("submitted_at")
+            body = (review.get("body") or "").splitlines()
+            if isinstance(submitted, str) and submitted >= since_iso and any(_MARKER.fullmatch(x) for x in body):
+                count += 1
+        if len(reviews) < 100:
+            return count
+    raise GitHubError("Too many existing reviews to count safely")
 
 
 def last_reviewed_head(api, pull, publisher):

@@ -150,6 +150,15 @@ class Config:
     max_batches: int = 12
     max_parallel: int = 4
     timeout: int = 75
+    # Seconds the whole model review may take; 0 means only the per-request timeout applies.
+    deadline: int = 0
+    # GitHub only: above this many changed lines a PR gets the deterministic check only (0: no limit).
+    max_changed_lines: int = 0
+    # GitHub only: PRs opened by a bot account, or carrying this label, are skipped.
+    skip_bots: bool = False
+    skip_label: str = ""
+    # GitHub only: at most this many reviews of one PR by the publisher per hour (0: no limit).
+    max_reviews_per_hour: int = 0
     files: tuple[str, ...] = ()
     linked: tuple[Linked, ...] = ()
     excerpts: tuple[Excerpt, ...] = ()
@@ -284,7 +293,8 @@ def load_config(raw=None):
     obj(raw, "models primary review context", "config")
     review = obj(raw.get("review", {}), "categories include exclude include_pr_text language instructions rules min_severity "
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
-                 "max_parallel timeout structured_comments anchored_evidence verify_with", "review")
+                 "max_parallel timeout structured_comments anchored_evidence verify_with deadline max_changed_lines "
+                 "skip_bots skip_label max_reviews_per_hour", "review")
     context = obj(raw.get("context", {}), "files linked excerpts", "context")
     models = tuple(_model(x) for x in array(raw.get("models", []), "models", 8))
     ids = {m.id for m in models}
@@ -333,6 +343,12 @@ def load_config(raw=None):
         raise ConfigError("Use unique linked IDs and at most 48 context entries")
     def bounded(key, default, low, high):
         return integer(review.get(key, default), key, low, high)
+    skip_bots = review.get("skip_bots", False)
+    if type(skip_bots) is not bool:
+        raise ConfigError("review.skip_bots must be a boolean")
+    skip_label = review.get("skip_label", "")
+    if skip_label != "":
+        string(skip_label, "review.skip_label", 50)
     chunk = bounded("chunk_chars", 14000, 256, 50000)
     budget = bounded("max_diff_chars", 80000, chunk, 500000)
     return Config(models=models, primary=primary, categories=categories,
@@ -347,4 +363,7 @@ def load_config(raw=None):
                   max_context_chars=bounded("max_context_chars", 8000, 0, 30000),
                   max_batches=bounded("max_batches", 12, 1, 32),
                   max_parallel=bounded("max_parallel", 4, 1, 8),
-                  timeout=bounded("timeout", 75, 5, 300), files=files, linked=linked, excerpts=excerpts)
+                  timeout=bounded("timeout", 75, 5, 300), deadline=bounded("deadline", 0, 0, 1800),
+                  max_changed_lines=bounded("max_changed_lines", 0, 0, 1_000_000), skip_bots=skip_bots,
+                  skip_label=skip_label, max_reviews_per_hour=bounded("max_reviews_per_hour", 0, 0, 100),
+                  files=files, linked=linked, excerpts=excerpts)

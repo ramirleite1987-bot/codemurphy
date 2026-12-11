@@ -1,0 +1,185 @@
+"""Limits that keep a review fast and stop it from running again and again on the same PR."""
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from io import StringIO
+import json
+import os
+import tempfile
+from unittest import TestCase
+from unittest.mock import patch
+
+from codemurphy.cli import main
+from codemurphy.config import ConfigError, load_config
+from codemurphy.diff import parse_patch
+from codemurphy.github import reviews_since, snapshot
+from codemurphy.providers import Reply
+from codemurphy.render import markdown
+from codemurphy.review import DEADLINE_ERROR, config_fingerprint, run_review
+
+from test_github import BASE, HEAD, PREFIX, REPO, FakeGitHub, pull
+
+BOT = "github-actions[bot]"
+REVIEWS = PREFIX + "/reviews?per_page=100&page=1"
+COMMENTS = PREFIX + "/comments?per_page=100&page=1"
+FILES = PREFIX + "/files?per_page=100&page=1"
+MODEL = {"id": "m", "model": "fixture", "api_key_env": None}
+
+
+def stamp(minutes_ago):
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def review(minutes_ago, login=BOT, head=HEAD):
+    return {"user": {"login": login}, "state": "COMMENTED", "commit_id": head, "submitted_at": stamp(minutes_ago),
+            "body": f"summary\n<!-- codemurphy:{BASE}:{head} -->"}
+
+
+def entry(path="x.py", lines=1):
+    body = "".join(f"+value_{i} = {i}\n" for i in range(lines))
+    return {"filename": path, "additions": lines, "deletions": 0, "patch": f"@@ -0,0 +1,{lines} @@\n{body}"}
+
+
+class ConfigTests(TestCase):
+    def test_defaults_change_nothing(self):
+        cfg = load_config({})
+        self.assertEqual((cfg.deadline, cfg.max_changed_lines, cfg.skip_bots, cfg.skip_label,
+                          cfg.max_reviews_per_hour), (0, 0, False, "", 0))
+
+    def test_values_are_read_and_bounded(self):
+        cfg = load_config({"review": {"deadline": 90, "max_changed_lines": 1500, "skip_bots": True,
+                                      "skip_label": "skip-codemurphy", "max_reviews_per_hour": 3}})
+        self.assertEqual((cfg.deadline, cfg.max_changed_lines, cfg.skip_bots, cfg.skip_label,
+                          cfg.max_reviews_per_hour), (90, 1500, True, "skip-codemurphy", 3))
+        for review in ({"deadline": 1801}, {"deadline": -1}, {"max_reviews_per_hour": 101},
+                       {"max_changed_lines": -5}, {"skip_bots": "yes"}, {"skip_label": 7},
+                       {"skip_label": "x" * 51}):
+            with self.subTest(review=review), self.assertRaises(ConfigError):
+                load_config({"review": review})
+
+    def test_gating_options_do_not_change_the_review_fingerprint(self):
+        plain = config_fingerprint(load_config({"models": [MODEL]}))
+        gated = config_fingerprint(load_config({"models": [MODEL], "review": {
+            "max_changed_lines": 10, "skip_bots": True, "skip_label": "x", "max_reviews_per_hour": 1}}))
+        self.assertEqual(plain, gated)
+        self.assertNotEqual(plain, config_fingerprint(load_config({"models": [MODEL], "review": {"deadline": 60}})))
+
+
+class DeadlineTests(TestCase):
+    FILES = [parse_patch("a.py", "@@ -0,0 +1 @@\n+a = 1")]
+
+    def test_request_timeout_is_capped_by_the_time_left(self):
+        seen = []
+        def provider(model, system, data, timeout):
+            seen.append(timeout)
+            return Reply('{"findings": []}', 1, 1)
+        cfg = load_config({"models": [MODEL], "review": {"timeout": 120, "deadline": 30}})
+        report = run_review(cfg, self.FILES, provider=provider)
+        self.assertEqual(report["models"]["m"]["failed_requests"], 0)
+        self.assertTrue(seen and all(t <= 30 for t in seen), seen)
+
+    def test_no_request_starts_once_the_deadline_is_spent(self):
+        calls = []
+        def provider(model, system, data, timeout):
+            calls.append(timeout)
+            return Reply('{"findings": []}', 1, 1)
+        cfg = load_config({"models": [MODEL], "review": {"deadline": 30}})
+        clock = iter([1000.0] + [1027.0] * 50)
+        with patch("codemurphy.review.time.perf_counter", side_effect=lambda: next(clock)):
+            report = run_review(cfg, self.FILES, provider=provider)
+        self.assertEqual(calls, [])
+        self.assertEqual(report["models"]["m"]["errors"], [DEADLINE_ERROR])
+
+    def test_without_a_deadline_the_configured_timeout_applies(self):
+        seen = []
+        def provider(model, system, data, timeout):
+            seen.append(timeout)
+            return Reply('{"findings": []}', 1, 1)
+        run_review(load_config({"models": [MODEL], "review": {"timeout": 42}}), self.FILES, provider=provider)
+        self.assertEqual(set(seen), {42})
+
+
+class PullMetadataTests(TestCase):
+    def pr(self, **user):
+        data = pull()
+        data["user"] = user or {"login": "contributor", "type": "User"}
+        data["labels"] = [{"name": "Skip-CodeMurphy"}, {"bad": 1}]
+        data["changed_files"] = 2
+        return snapshot(FakeGitHub({PREFIX: data, FILES: [entry("x.py", 3), entry("y.py", 4)]}), REPO, 5)
+
+    def test_author_labels_and_size_are_read(self):
+        pr = self.pr()
+        self.assertEqual((pr.author, pr.author_is_bot, pr.labels, pr.changed_lines),
+                         ("contributor", False, ("Skip-CodeMurphy",), 7))
+
+    def test_bots_are_recognized_by_type_or_login(self):
+        self.assertTrue(self.pr(login="dependabot[bot]", type="Bot").author_is_bot)
+        self.assertTrue(self.pr(login="renovate[bot]").author_is_bot)
+
+
+class ReviewsSinceTests(TestCase):
+    def setUp(self):
+        self.pr = snapshot(FakeGitHub({PREFIX: pull(), FILES: [entry()]}), REPO, 5)
+
+    def test_counts_only_recent_marked_reviews_by_the_publisher(self):
+        unmarked = review(5)
+        unmarked["body"] = "plain review"
+        api = FakeGitHub({REVIEWS: [review(5), review(30), review(90), review(5, login="someone"), unmarked]})
+        self.assertEqual(reviews_since(api, self.pr, BOT, stamp(60)), 2)
+
+
+class CliGateTests(TestCase):
+    def run_cli(self, api, review_config, *flags, static=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({"models": [] if static else [MODEL], "review": review_config}, handle)
+            output, error = StringIO(), StringIO()
+            with patch.dict("os.environ", {"CODEMURPHY_GITHUB_TOKEN": "fixture"}), \
+                 patch("codemurphy.cli.GitHub", return_value=api), redirect_stdout(output), redirect_stderr(error):
+                code = main(["github", "--repo", REPO, "--pr", "5", "--format", "json", "--config", path,
+                             "--publisher-login", BOT, *(["--static-only"] if static else []), *flags])
+        return code, output.getvalue(), error.getvalue()
+
+    def fixture(self, reviews=(), lines=1, **user):
+        data = pull()
+        if user:
+            data["user"] = user
+        data["labels"] = [{"name": "skip-codemurphy"}]
+        return FakeGitHub({PREFIX: data, FILES: [entry("x.py", lines)], REVIEWS: list(reviews), COMMENTS: []})
+
+    def test_bot_prs_are_skipped_without_posting(self):
+        api = self.fixture(login="dependabot[bot]", type="Bot")
+        code, out, _ = self.run_cli(api, {"skip_bots": True}, "--publish")
+        self.assertEqual(code, 0)
+        self.assertIn("bot account", json.loads(out)["skipped"])
+        self.assertTrue(all(body is None for _, body in api.calls))
+
+    def test_human_prs_are_reviewed_when_skip_bots_is_on(self):
+        _, out, _ = self.run_cli(self.fixture(), {"skip_bots": True})
+        self.assertNotIn("skipped", json.loads(out))
+
+    def test_skip_label_matches_without_case(self):
+        _, out, _ = self.run_cli(self.fixture(), {"skip_label": "Skip-CodeMurphy"})
+        self.assertIn("label", json.loads(out)["skipped"])
+
+    def test_hourly_cap_stops_repeat_reviews(self):
+        api = self.fixture([review(10, head="d" * 40), review(20, head="e" * 40)])
+        code, out, _ = self.run_cli(api, {"max_reviews_per_hour": 2}, "--publish")
+        self.assertEqual(code, 0)
+        self.assertIn("2 review(s) in the last hour", json.loads(out)["skipped"])
+        self.assertTrue(all(body is None for _, body in api.calls))
+
+    def test_hourly_cap_lets_the_review_through_below_the_limit(self):
+        api = self.fixture([review(10, head="d" * 40), review(80, head="e" * 40)])
+        _, out, _ = self.run_cli(api, {"max_reviews_per_hour": 2}, "--publish")
+        self.assertNotIn("skipped", json.loads(out))
+        self.assertTrue(any(body is not None for _, body in api.calls))
+
+    def test_large_prs_get_the_deterministic_check_only(self):
+        with patch("codemurphy.providers.call", side_effect=AssertionError("model called")):
+            code, out, _ = self.run_cli(self.fixture(lines=40), {"max_changed_lines": 25}, static=False)
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["limited"], {"changed_lines": 40, "max_changed_lines": 25})
+        self.assertEqual(report["mode"], "static")
+        self.assertIn("review.max_changed_lines (25): models were not called", markdown(report))

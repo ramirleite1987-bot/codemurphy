@@ -58,6 +58,9 @@ inputs:
   fail-on:
     description: Optional minimum finding severity that fails the job.
     default: ''
+  system-python:
+    description: Use the runner's python3 when it is 3.11 or newer instead of downloading Python with setup-python.
+    default: 'true'
   posthog-api-key:
     description: Optional PostHog project API key (phc_...). When set, sends run metrics only (timings, tokens, cost, counts), never code.
     default: ''
@@ -71,7 +74,18 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+    - id: python
+      shell: bash
+      env:
+        CM_SYSTEM_PYTHON: '${{ inputs.system-python }}'
+      run: |
+        # A runner that already has Python 3.11+ skips the setup-python download, which is most of a short run.
+        if [[ "$CM_SYSTEM_PYTHON" == true ]] && command -v python3 >/dev/null &&
+           python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+          printf 'bin=%s\n' "$(command -v python3)" >> "$GITHUB_OUTPUT"
+        fi
+    - if: steps.python.outputs.bin == ''
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.12'
     - id: review
@@ -99,6 +113,7 @@ runs:
         CM_ALLOW_FORKS: '${{ inputs.allow-forks }}'
         CM_FAIL_ON: '${{ inputs.fail-on }}'
         CM_INCREMENTAL: '${{ inputs.incremental }}'
+        CM_PYTHON: '${{ steps.python.outputs.bin }}'
       run: |
         if [[ "$GITHUB_EVENT_NAME" != pull_request_target || -z "$CM_PR" || -z "$CM_HEAD" ]]; then
           echo "CodeMurphy requires a pull_request_target workflow on a trusted base branch." >&2
@@ -127,4 +142,4 @@ runs:
         fi
         printf 'report-path=%s\n' "$report" >> "$GITHUB_OUTPUT"
         cd -- "$GITHUB_ACTION_PATH"
-        python -E -s -m codemurphy "${args[@]}"
+        "${CM_PYTHON:-python}" -E -s -m codemurphy "${args[@]}"

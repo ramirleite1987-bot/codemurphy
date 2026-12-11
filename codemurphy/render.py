@@ -56,6 +56,9 @@ def markdown(report, *, summary=False, issues=None):
         lines.append("**Partial diff:** Some changes could not be reviewed.")
     if report["mode"] == "static":
         lines.append("Deterministic checks only.")
+    if limited := report.get("limited"):
+        lines.append(f"The PR changes {limited['changed_lines']} lines, above review.max_changed_lines "
+                     f"({limited['max_changed_lines']}): models were not called.")
     if report.get("publication"):
         lines.append(f"GitHub review: {plain(report['publication'])}.")
     if report["models"]:
