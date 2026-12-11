@@ -209,6 +209,8 @@ def _model(value):
         raise ConfigError("model.api_key_env must be an environment variable name or null")
     if key_env in ("GITHUB_TOKEN", "GH_TOKEN", "CODEMURPHY_GITHUB_TOKEN", "CODEMURPHY_CONTEXT_TOKEN"):
         raise ConfigError("GitHub credential environment variables are reserved for repository access")
+    if key_env == "CODEMURPHY_POSTHOG_KEY":
+        raise ConfigError("The telemetry credential environment variable is reserved for PostHog")
     key_hosts = {"OPENAI_API_KEY": "api.openai.com", "ANTHROPIC_API_KEY": "api.anthropic.com",
                  "GEMINI_API_KEY": "generativelanguage.googleapis.com", "OPENROUTER_API_KEY": "openrouter.ai",
                  "CLINE_API_KEY": "api.cline.bot"}
