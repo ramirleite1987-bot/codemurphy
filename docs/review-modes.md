@@ -24,6 +24,30 @@ O modo formal compara commits imutáveis a partir do merge base, com limite
 de 300 arquivos. Rascunhos e alterações de base, origem ou head durante a
 revisão também suspendem o veredito.
 
+## Revisão incremental e comentários repetidos
+
+No modo `comment`, cada comentário inline leva uma impressão digital oculta
+(caminho, lado, categoria e o código da linha ancorada, sem o número da
+linha). Antes de publicar, o CodeMurphy lê os comentários que o mesmo
+publicador já deixou no PR e omite achados com a mesma impressão digital,
+mesmo que a linha tenha mudado de posição. O resumo informa quantos foram
+omitidos. Com `--only-findings`, nada é publicado se todos os achados forem
+repetidos. O modo `approve-reject` não omite achados: o veredito precisa
+valer sozinho.
+
+Com `--incremental` no CLI (ou `incremental: 'true'` na Action, o padrão),
+o CodeMurphy procura a última revisão que o publicador deixou no PR e
+compara aquele commit com o head atual. Só os arquivos do PR alterados
+desde então são revisados de novo, com o diff completo do PR nesses
+arquivos para manter o contexto. Se nenhum arquivo do PR mudou, a execução
+é ignorada sem publicar. A revisão volta a cobrir o PR inteiro quando não
+há revisão anterior, quando o commit revisado deixou de ser ancestral do
+head (force-push ou rebase) ou quando a comparação passa de 300 arquivos.
+
+A revisão incremental exige publicação no modo `comment` e não combina
+com `--fail-on`: o status do job precisa refletir o PR inteiro. A Action
+só ativa o modo incremental quando essas condições valem.
+
 No CLI:
 
 ```bash

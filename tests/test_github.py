@@ -80,7 +80,8 @@ class GitHubTests(TestCase):
 
     def test_only_actual_publisher_can_dedupe_and_comments_are_plain(self):
         key = PREFIX + "/reviews?per_page=100&page=1"
-        api = FakeGitHub({PREFIX: pull(), PREFIX + "/files?per_page=100&page=1": [changed()]})
+        api = FakeGitHub({PREFIX: pull(), PREFIX + "/files?per_page=100&page=1": [changed()],
+                          PREFIX + "/comments?per_page=100&page=1": []})
         pr = snapshot(api, REPO, 5)
         report = run_review(load_config(), pr.files, static_only=True)
         report["findings"] = [{"path": "x.py", "line": 1, "side": "RIGHT", "category": "security",
@@ -176,6 +177,7 @@ class FormalReviewTests(TestCase):
         return FakeGitHub({PREFIX: pull(count=len(entries), author=author),
                            compare_path(BASE): comparison(BASE, entries),
                            PREFIX + "/reviews?per_page=100&page=1": list(reviews),
+                           PREFIX + "/comments?per_page=100&page=1": [],
                            "/user": {"login": "review-bot"}})
 
     def writes(self, api):

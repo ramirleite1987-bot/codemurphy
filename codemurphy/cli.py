@@ -12,8 +12,8 @@ from .config import ConfigError, SEVERITIES, SHA, load_config
 from .context import local_refs
 from .dependencies import DependencyError, add_command as add_dependency_command
 from .diff import from_unified
-from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, Skipped, already_reviewed, github_refs,
-                     publish, review_publisher, snapshot)
+from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, Skipped, already_reviewed, changed_since,
+                     github_refs, last_reviewed_head, publish, review_publisher, scope_to, snapshot)
 from .gitlocal import GitError, blob_at, root_of, snapshot as git_snapshot
 from .history import VERDICTS, feedback, metrics, record
 from .redact import redact
@@ -91,6 +91,8 @@ def _github(args):
         raise ConfigError("--only-findings is available only in comment review mode")
     if args.publish and formal and args.publish_scope != "primary":
         raise ConfigError("Approve/reject publication requires --publish-scope primary")
+    if args.incremental and not (args.publish and not formal and not args.fail_on):
+        raise ConfigError("--incremental requires --publish in comment mode without --fail-on")
     if args.use_base_config and not args.trusted_base:
         raise ConfigError("--use-base-config on GitHub requires --trusted-base BRANCH")
     if not (args.static_only or args.config or args.use_base_config):
@@ -116,6 +118,23 @@ def _github(args):
             _emit({"schema": 1, "skipped": "This publisher already reviewed the exact base and head",
                    "review_mode": args.review_mode}, args)
             return 0
+    scope, review_files = None, pr.files
+    if args.incremental:
+        since = last_reviewed_head(api, pr, publisher)
+        paths = None if since is None else changed_since(api, pr, since)
+        if since is None:
+            scope = {"mode": "full", "since": None, "reason": "no earlier CodeMurphy review"}
+        elif paths is None:
+            scope = {"mode": "full", "since": since, "reason": "the reviewed commit is not an ancestor of the head"}
+        else:
+            scoped = scope_to(pr, paths)
+            if not scoped.files:
+                _emit({"schema": 1, "skipped": f"No PR files changed since the review of {since[:12]}",
+                       "review_mode": args.review_mode}, args)
+                return 0
+            scope = {"mode": "delta", "since": since, "files": len(scoped.files),
+                     "unchanged_files": len(pr.files) - len(scoped.files)}
+            review_files = scoped.files
     if args.config:
         config = load_config(read_json(args.config, _CONFIG_LIMIT))
     elif args.use_base_config:
@@ -139,10 +158,12 @@ def _github(args):
         api, GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or token), pr, config)
     if args.publish and any(r.private for r in refs):
         raise GitHubError("Private linked context requires report-only mode")
-    report = run_review(config, pr.files, refs, mode=args.mode, static_only=args.static_only, pr_text=pr.text,
+    report = run_review(config, review_files, refs, mode=args.mode, static_only=args.static_only, pr_text=pr.text,
                         source={"kind": "github", "repo": pr.repo, "pr": pr.number,
                                 "base": pr.base, "head": pr.head}, warnings=warnings)
     report["review_mode"] = args.review_mode
+    if scope is not None:
+        report["incremental"] = scope
     if pr.diff_base is not None:
         report["source"]["diff_base"] = pr.diff_base
     primary = args.publish_scope == "primary" and args.publish
@@ -157,7 +178,8 @@ def _github(args):
         else:
             try:
                 report["publication"] = publish(api, pr, report, config, publisher=publisher,
-                                                scope=args.publish_scope, review_mode=args.review_mode)
+                                                scope=args.publish_scope, review_mode=args.review_mode,
+                                                skip_empty=args.only_findings)
             except PublicationWithheld as exc:
                 code = 2
                 report["publication"] = f"withheld: {exc}"
@@ -253,6 +275,8 @@ def build_parser():
     remote.add_argument("--only-findings", action="store_true",
                         help="In comment mode, skip the GitHub review when there are no publishable findings")
     remote.add_argument("--publish-scope", choices=("primary", "combined"), default="primary")
+    remote.add_argument("--incremental", action="store_true",
+                        help="In comment mode, review only PR files changed since this publisher's last review")
     remote.add_argument("--publisher-login", help="Bot identity for review deduplication; defaults to GET /user")
     remote.add_argument("--summary", help="Append a redacted summary to this file")
     _review_args(remote)
