@@ -199,6 +199,14 @@ O modo padrão é `comment`. Para aprovar ou solicitar mudanças de acordo com
 uma revisão completa e verificada, selecione `approve-reject`. Os dois modos
 exigem publicação explícita. Veja [modos de revisão](docs/review-modes.md).
 
+### Telemetria e dashboard (PostHog)
+
+Opcional: com `posthog-api-key`, cada execução envia ao seu projeto PostHog
+apenas métricas (duração, lotes, tokens, custo, modelo, falhas, achados por
+severidade, revisão incremental). Código, caminhos, prompts e textos dos
+achados nunca são enviados. `codemurphy posthog-dashboard` cria o dashboard
+de análise. Veja [telemetria](docs/telemetry.md).
+
 ## Comparar Socket e OSV offline
 
 `codemurphy dependencies` compara as versões novas ou alteradas no lockfile

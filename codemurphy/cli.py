@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+import time
 
 from . import __version__
 from .benchmark import BenchmarkError, evaluate, load_suite, read_json
@@ -19,6 +20,8 @@ from .history import VERDICTS, feedback, metrics, record
 from .redact import redact
 from .render import markdown, plain
 from .review import publication_findings, run_review
+from . import telemetry
+from .posthog_dashboard import add_command as add_posthog_command
 
 _CONFIG_LIMIT = 128_000
 
@@ -35,6 +38,7 @@ def _json(value):
 
 
 def _emit(report, args):
+    args.telemetry_report = report
     if args.db and not report.get("skipped"):
         record(args.db, report)
     _write(_json(report) if args.format == "json" else markdown(report), args.output)
@@ -283,6 +287,7 @@ def build_parser():
     remote.set_defaults(handler=_github)
 
     add_dependency_command(sub)
+    add_posthog_command(sub)
 
     bench = sub.add_parser("benchmark", help="Score model and imported findings on a labeled suite")
     bench.add_argument("suite")
@@ -311,14 +316,36 @@ def build_parser():
     return parser
 
 
+_TELEMETRY_COMMANDS = ("review", "github")
+
+
+def _report_telemetry(args, started, code=None, error=None):
+    """Opt-in PostHog delivery of run metrics; it never changes the exit code."""
+    if args.command not in _TELEMETRY_COMMANDS or not telemetry.settings():
+        return
+    duration = round((time.perf_counter() - started) * 1000, 1)
+    report = getattr(args, "telemetry_report", None)
+    if report is not None:
+        events = telemetry.review_events(report, command=args.command, exit_code=code, duration_ms=duration)
+    elif error is not None:
+        events = telemetry.error_events(error, command=args.command, duration_ms=duration)
+    else:
+        return
+    telemetry.send(events)
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    started = time.perf_counter()
     try:
-        return args.handler(args)
+        code = args.handler(args)
     except (BenchmarkError, ConfigError, DependencyError, GitError, GitHubError, OSError, ValueError, KeyError,
             TypeError, AttributeError, sqlite3.Error) as exc:
         message = " ".join(redact(str(exc)).split())
         print(f"codemurphy: {message}", file=sys.stderr)
+        _report_telemetry(args, started, error=exc)
         return 2
     except KeyboardInterrupt:
         return 130
+    _report_telemetry(args, started, code=code)
+    return code

@@ -58,6 +58,12 @@ inputs:
   fail-on:
     description: Optional minimum finding severity that fails the job.
     default: ''
+  posthog-api-key:
+    description: Optional PostHog project API key (phc_...). When set, sends run metrics only (timings, tokens, cost, counts), never code.
+    default: ''
+  posthog-host:
+    description: PostHog ingestion host, e.g. https://us.i.posthog.com or https://eu.i.posthog.com.
+    default: 'https://us.i.posthog.com'
 outputs:
   report-path:
     description: JSON report on the runner. The caller controls retention and access.
@@ -78,6 +84,8 @@ runs:
         ANTHROPIC_API_KEY: '${{ inputs.anthropic-api-key }}'
         OPENROUTER_API_KEY: '${{ inputs.openrouter-api-key }}'
         CLINE_API_KEY: '${{ inputs.cline-api-key }}'
+        CODEMURPHY_POSTHOG_KEY: '${{ inputs.posthog-api-key }}'
+        CODEMURPHY_POSTHOG_HOST: '${{ inputs.posthog-host }}'
         CM_PR: '${{ github.event.pull_request.number }}'
         CM_HEAD: '${{ github.event.pull_request.head.sha }}'
         CM_TRUSTED_BASE: '${{ inputs.trusted-base }}'
