@@ -141,12 +141,17 @@ def _hash(value):
 
 
 def reviewer_metadata(config):
-    return {m.id: {"provider": m.provider, "model": redact(m.model),
-                   "input_usd_per_million": m.input_usd_per_million,
-                   "output_usd_per_million": m.output_usd_per_million,
-                   "max_output_tokens": m.max_output_tokens, "token_parameter": m.token_parameter,
-                   "json_mode": m.json_mode, "json_schema": m.json_schema, "temperature": m.temperature}
-            for m in config.models}
+    def row(m):
+        data = {"provider": m.provider, "model": redact(m.model),
+                "input_usd_per_million": m.input_usd_per_million,
+                "output_usd_per_million": m.output_usd_per_million,
+                "max_output_tokens": m.max_output_tokens, "token_parameter": m.token_parameter,
+                "json_mode": m.json_mode, "json_schema": m.json_schema, "temperature": m.temperature}
+        if m.reasoning_effort is not None:
+            # Only when set, so the fingerprint of existing configurations does not change.
+            data["reasoning_effort"] = m.reasoning_effort
+        return data
+    return {m.id: row(m) for m in config.models}
 
 
 def config_fingerprint(config):
