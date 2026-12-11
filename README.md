@@ -190,6 +190,11 @@ Para usar OpenRouter, veja [o perfil de exemplo](examples/openrouter.json)
 e [o guia de hospedagem e credenciais](docs/hosting.md). O workflow piloto
 é opt-in e começa em modo de observação.
 
+A cada novo push, a Action revisa só os arquivos do PR alterados desde a
+última revisão do CodeMurphy e não repete comentários já publicados. Use
+`incremental: 'false'` para revisar o PR inteiro sempre. Veja [modos de
+revisão](docs/review-modes.md).
+
 O modo padrão é `comment`. Para aprovar ou solicitar mudanças de acordo com
 uma revisão completa e verificada, selecione `approve-reject`. Os dois modos
 exigem publicação explícita. Veja [modos de revisão](docs/review-modes.md).

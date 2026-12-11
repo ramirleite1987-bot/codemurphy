@@ -1,6 +1,8 @@
 """Read PRs from GitHub and publish reviews against a stable snapshot."""
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import hashlib
+import re
 
 from .config import SHA, repo_name, safe_path, sensitive_path
 from .context import MAX_CONTEXT_BYTES, project_excerpts, reference
@@ -11,6 +13,9 @@ from .review import publication_findings
 
 REVIEW_MODES = ("comment", "approve-reject")
 _REVIEW_STATES = {"COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}
+_MARKER = re.compile(r"<!-- codemurphy:[a-f0-9]{40}:([a-f0-9]{40}) -->")
+_FINGERPRINT = re.compile(r"<!-- codemurphy-finding:([a-f0-9]{24}) -->")
+_COMPARE_FILE_LIMIT = 300
 
 
 class GitHubError(RuntimeError):
@@ -311,6 +316,92 @@ def already_reviewed(api, pull, publisher, *, event="COMMENT"):
     raise GitHubError("Too many existing reviews to deduplicate safely")
 
 
+def last_reviewed_head(api, pull, publisher):
+    """Head of the publisher's latest CodeMurphy review on this PR, or None."""
+    latest = None
+    for page in range(1, 11):
+        reviews = api.request(f"{pull.endpoint}/reviews?per_page=100&page={page}")
+        if not isinstance(reviews, list):
+            raise GitHubError("Invalid GitHub review list")
+        for review in reviews:
+            if (review.get("user") or {}).get("login", "").casefold() != publisher.casefold():
+                continue
+            for line in (review.get("body") or "").splitlines():
+                match = _MARKER.fullmatch(line)
+                # The marker and the commit GitHub attached must agree before the
+                # head counts as reviewed; reviews arrive in chronological order.
+                if match and review.get("commit_id") == match[1]:
+                    latest = match[1]
+        if len(reviews) < 100:
+            return latest
+    raise GitHubError("Too many existing reviews to find the last reviewed commit")
+
+
+def changed_since(api, pull, since):
+    """Paths changed after `since` on the way to the PR head, or None when only a full review is safe."""
+    if not SHA.fullmatch(since or ""):
+        raise GitHubError("Incremental review requires a reviewed commit SHA")
+    if since == pull.head:
+        return frozenset()
+    try:
+        comparison = api.request(f"/repos/{pull.repo}/compare/{since}...{pull.head}")
+    except GitHubError as exc:
+        # A force-push can leave the old head unreachable or unrelated.
+        if exc.status in (404, 422):
+            return None
+        raise
+    try:
+        if (comparison["status"] != "ahead" or comparison["merge_base_commit"]["sha"] != since or
+                comparison.get("truncated")):
+            return None
+        files = comparison["files"]
+        if not isinstance(files, list):
+            raise ValueError
+        if len(files) >= _COMPARE_FILE_LIMIT:
+            return None
+        paths = set()
+        for entry in files:
+            for key in ("filename", "previous_filename"):
+                value = entry.get(key)
+                if value is not None:
+                    if not isinstance(value, str):
+                        raise ValueError
+                    paths.add(value)
+        return frozenset(paths)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise GitHubError("Invalid GitHub compare response") from None
+
+
+def scope_to(pull, paths):
+    """Keep only the PR files whose current or previous path changed since the last review."""
+    return replace(pull, files=tuple(f for f in pull.files if f.path in paths or f.previous_path in paths))
+
+
+def finding_fingerprint(issue, files):
+    """Stable identity for an inline finding across pushes: line numbers move, the anchored code does not."""
+    text = next((x.text for f in files for x in f.lines
+                 if (x.path, x.side, x.number) == (issue["path"], issue["side"], issue["line"])), None)
+    code = " ".join((text or "").split()).casefold()
+    parts = [issue["path"], issue["side"], issue["category"], code]
+    if sum(c.isalnum() for c in code) < 4:
+        parts.append(str(issue["line"]))
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:24]
+
+
+def posted_fingerprints(api, pull, publisher):
+    seen = set()
+    for page in range(1, 31):
+        comments = api.request(f"{pull.endpoint}/comments?per_page=100&page={page}")
+        if not isinstance(comments, list):
+            raise GitHubError("Invalid GitHub review comment list")
+        for item in comments:
+            if (item.get("user") or {}).get("login", "").casefold() == publisher.casefold():
+                seen.update(_FINGERPRINT.findall(item.get("body") or ""))
+        if len(comments) < 100:
+            return seen
+    raise GitHubError("Too many review comments to deduplicate safely")
+
+
 def _require_formal_review(pull, report, config, scope):
     if not pull.diff_base or pull.target is None:
         raise PublicationWithheld("A formal review requires a pinned GitHub diff")
@@ -347,7 +438,8 @@ def _require_formal_review(pull, report, config, scope):
         raise PublicationWithheld("Some primary findings were not verified")
 
 
-def publish(api, pull, report, config, *, publisher=None, scope="primary", review_mode="comment"):
+def publish(api, pull, report, config, *, publisher=None, scope="primary", review_mode="comment",
+            skip_empty=False):
     if review_mode not in REVIEW_MODES:
         raise GitHubError("Invalid GitHub review mode")
     formal = review_mode == "approve-reject"
@@ -364,14 +456,26 @@ def publish(api, pull, report, config, *, publisher=None, scope="primary", revie
     publisher = review_publisher(api, publisher)
     if already_reviewed(api, pull, publisher, event=event):
         return "already-posted" + disposition
+    repeated = 0
+    if not formal:
+        # A verdict must stand on its own; comment reviews only add what is new.
+        seen = posted_fingerprints(api, pull, publisher)
+        fresh = [i for i in findings if finding_fingerprint(i, pull.files) not in seen]
+        repeated, findings = len(findings) - len(fresh), fresh
+        if skip_empty and not findings:
+            return "skipped because every finding was already posted"
     known = {(x.path, x.side, x.number) for file in pull.files for x in file.lines if x.changed}
-    comments = [{"path": i["path"], "line": i["line"], "side": i["side"], "body": comment(i, language=config.language)}
+    comments = [{"path": i["path"], "line": i["line"], "side": i["side"],
+                 "body": comment(i, language=config.language) +
+                 f"\n\n<!-- codemurphy-finding:{finding_fingerprint(i, pull.files)} -->"}
                 for i in findings[:config.max_comments] if (i["path"], i["side"], i["line"]) in known]
     if event == "REQUEST_CHANGES" and not comments:
         raise PublicationWithheld("Requesting changes requires a confirmed finding that can be posted inline")
     body = markdown(report, summary=True, issues=findings)
     if len(findings) > len(comments):
         body += f"\nPosted {len(comments)} of {len(findings)} findings inline (comment cap or unavailable anchor).\n"
+    if repeated:
+        body += f"\nOmitted {repeated} finding(s) already posted in an earlier review.\n"
     latest = _verify(api, pull)
     if event == "APPROVE":
         author = (latest.get("user") or {}).get("login")

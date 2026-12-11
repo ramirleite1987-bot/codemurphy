@@ -46,6 +46,9 @@ inputs:
   review-mode:
     description: comment or approve-reject; approve-reject requires a complete, verified primary review.
     default: comment
+  incremental:
+    description: In comment mode with publish and no fail-on, review only PR files changed since the last CodeMurphy review.
+    default: 'true'
   publish-scope:
     description: primary posts only the main reviewer plus static checks; combined includes all reviewers.
     default: primary
@@ -87,12 +90,13 @@ runs:
         CM_SCOPE: '${{ inputs.publish-scope }}'
         CM_ALLOW_FORKS: '${{ inputs.allow-forks }}'
         CM_FAIL_ON: '${{ inputs.fail-on }}'
+        CM_INCREMENTAL: '${{ inputs.incremental }}'
       run: |
         if [[ "$GITHUB_EVENT_NAME" != pull_request_target || -z "$CM_PR" || -z "$CM_HEAD" ]]; then
           echo "CodeMurphy requires a pull_request_target workflow on a trusted base branch." >&2
           exit 2
         fi
-        for value in "$CM_STATIC" "$CM_PUBLISH" "$CM_ALLOW_FORKS"; do
+        for value in "$CM_STATIC" "$CM_PUBLISH" "$CM_ALLOW_FORKS" "$CM_INCREMENTAL"; do
           if [[ "$value" != true && "$value" != false ]]; then
             echo "Boolean CodeMurphy inputs must be true or false." >&2
             exit 2
@@ -109,6 +113,10 @@ runs:
         if [[ -n "$CM_PUBLISHER" ]]; then args+=("--publisher-login=$CM_PUBLISHER"); fi
         if [[ "$CM_ALLOW_FORKS" == true ]]; then args+=(--allow-forks); fi
         if [[ -n "$CM_FAIL_ON" ]]; then args+=("--fail-on=$CM_FAIL_ON"); fi
+        if [[ "$CM_INCREMENTAL" == true && "$CM_PUBLISH" == true && "$CM_REVIEW_MODE" == comment &&
+              -z "$CM_FAIL_ON" ]]; then
+          args+=(--incremental)
+        fi
         printf 'report-path=%s\n' "$report" >> "$GITHUB_OUTPUT"
         cd -- "$GITHUB_ACTION_PATH"
         python -E -s -m codemurphy "${args[@]}"

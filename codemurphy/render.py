@@ -46,6 +46,12 @@ def markdown(report, *, summary=False, issues=None):
               f"{cov['unreviewable_files']} files without text hunks.",
               f"Context: {report['context_used']}/{report['context_available']} references selected.",
               f"Run: `{report['run_id']}`"]
+    if scope := report.get("incremental"):
+        if scope["mode"] == "delta":
+            lines.append(f"Incremental review since `{scope['since'][:12]}`: {scope['files']} changed files; "
+                         f"{scope['unchanged_files']} PR files unchanged since then were not reviewed again.")
+        else:
+            lines.append(f"Full review: {plain(scope['reason'])}.")
     if cov["partial"]:
         lines.append("**Partial diff:** Some changes could not be reviewed.")
     if report["mode"] == "static":
