@@ -1,0 +1,13 @@
+{
+  "primary": "cline-deepseek",
+  "models": [
+    {
+      "id": "cline-deepseek",
+      "provider": "cline",
+      "model": "cline-pass/deepseek-v4.1-flash",
+      "json_schema": true,
+      "max_output_tokens": 12000,
+      "reasoning_effort": "low"
+    }
+  ]
+}

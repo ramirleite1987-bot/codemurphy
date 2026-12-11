@@ -178,6 +178,14 @@ nesses casos. Trate o JSON de revisão como código-fonte ao retê-lo. A Action
 entrega `report-path` no runner e não envia o arquivo para um serviço de
 armazenamento automaticamente.
 
+Para usar a assinatura ClinePass, use `"provider": "cline"` com um modelo
+`cline-pass/...` e passe a chave criada em app.cline.bot (Settings, API Keys)
+pelo input `cline-api-key`, exposto como `CLINE_API_KEY`. O CodeMurphy chama
+`https://api.cline.bot/api/v1` com o cabeçalho `X-Response-Format: openai`.
+A Cline não oferece o pedido de retenção zero que o perfil OpenRouter exige:
+o diff segue a política de dados da Cline. Veja [o perfil de
+exemplo](examples/cline.json).
+
 Para usar OpenRouter, veja [o perfil de exemplo](examples/openrouter.json)
 e [o guia de hospedagem e credenciais](docs/hosting.md). O workflow piloto
 é opt-in e começa em modo de observação.

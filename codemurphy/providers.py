@@ -46,6 +46,9 @@ def call(model, system, data, timeout, *, schema=None):
     else:
         if key:
             headers["Authorization"] = "Bearer " + key
+        if model.provider == "cline":
+            # Without it the Cline API answers non-streaming requests in its own shape.
+            headers["X-Response-Format"] = "openai"
         payload["messages"].insert(0, {"role": "system", "content": system})
         if model.json_schema:
             if schema is None:

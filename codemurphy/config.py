@@ -184,9 +184,10 @@ def _model(value):
         "openai-compatible": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
         "anthropic": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
         "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+        "cline": ("https://api.cline.bot/api/v1", "CLINE_API_KEY"),
     }
     if not isinstance(provider, str) or provider not in endpoints:
-        raise ConfigError("model.provider must be openai-compatible, anthropic or openrouter")
+        raise ConfigError("model.provider must be openai-compatible, anthropic, openrouter or cline")
     anthropic = provider == "anthropic"
     default_url, default_key_env = endpoints[provider]
     url = string(m.get("base_url", default_url), "model.base_url", 500).rstrip("/")
@@ -201,14 +202,16 @@ def _model(value):
     except ValueError:
         raise ConfigError("model.base_url must be HTTPS (HTTP is allowed on loopback only)") from None
     key_env = m.get("api_key_env", default_key_env)
-    if provider == "openrouter" and (url != default_url or key_env is None):
-        raise ConfigError("OpenRouter requires its official base URL and an API key environment variable")
+    if provider in ("openrouter", "cline") and (url != default_url or key_env is None):
+        raise ConfigError(f"{'OpenRouter' if provider == 'openrouter' else 'Cline'} requires its official base URL "
+                          "and an API key environment variable")
     if key_env is not None and (not isinstance(key_env, str) or not ENV.fullmatch(key_env)):
         raise ConfigError("model.api_key_env must be an environment variable name or null")
     if key_env in ("GITHUB_TOKEN", "GH_TOKEN", "CODEMURPHY_GITHUB_TOKEN", "CODEMURPHY_CONTEXT_TOKEN"):
         raise ConfigError("GitHub credential environment variables are reserved for repository access")
     key_hosts = {"OPENAI_API_KEY": "api.openai.com", "ANTHROPIC_API_KEY": "api.anthropic.com",
-                 "GEMINI_API_KEY": "generativelanguage.googleapis.com", "OPENROUTER_API_KEY": "openrouter.ai"}
+                 "GEMINI_API_KEY": "generativelanguage.googleapis.com", "OPENROUTER_API_KEY": "openrouter.ai",
+                 "CLINE_API_KEY": "api.cline.bot"}
     if key_env in key_hosts and (u.scheme != "https" or u.hostname != key_hosts[key_env] or
                                  u.port not in (None, 443)):
         raise ConfigError("Use a dedicated API key environment variable for a custom provider URL")
@@ -224,7 +227,7 @@ def _model(value):
     effort = m.get("reasoning_effort")
     if effort is not None and (anthropic or effort not in REASONING_EFFORTS):
         raise ConfigError("model.reasoning_effort must be one of " + ", ".join(REASONING_EFFORTS) +
-                          " and is only for OpenAI-compatible endpoints and OpenRouter")
+                          " and is only for OpenAI-compatible endpoints, OpenRouter and Cline")
     prices = []
     for name in ("input_usd_per_million", "output_usd_per_million"):
         prices.append(number(m[name], f"model.{name}", 0, 1_000_000) if name in m else None)
