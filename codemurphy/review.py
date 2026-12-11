@@ -160,6 +160,11 @@ def config_fingerprint(config):
         del data[field]
     if not config.anchored_evidence:
         del data["anchored_evidence"]
+    # When and whether a PR is reviewed does not change what a review is.
+    for field in ("max_changed_lines", "skip_bots", "skip_label", "max_reviews_per_hour"):
+        del data[field]
+    if not config.deadline:
+        del data["deadline"]
     data["models"] = reviewer_metadata(config)
     data["instructions"] = redact(data["instructions"])
     data["rules"] = [(patterns, redact(text)) for patterns, text in data["rules"]]
@@ -335,12 +340,22 @@ def percentile95(values):
     return sorted(values)[math.ceil(.95 * len(values)) - 1] if values else None
 
 
-def _request(model, system, data, config, provider, parse, schema=None):
+DEADLINE_ERROR = "Review deadline reached before this request"
+_MIN_REQUEST_SECONDS = 5
+
+
+def _request(model, system, data, config, provider, parse, schema=None, deadline=None):
     started = time.perf_counter()
     reply = None
     try:
+        timeout = config.timeout
+        if deadline is not None:
+            remaining = int(deadline - started)
+            if remaining < _MIN_REQUEST_SECONDS:
+                raise ModelError(DEADLINE_ERROR)
+            timeout = min(timeout, remaining)
         options = {"schema": schema} if model.json_schema else {}
-        reply = provider(model, system, data, config.timeout, **options)
+        reply = provider(model, system, data, timeout, **options)
         stop = getattr(reply, "stop_reason", None)
         if stop == "output_limit":
             raise ModelError("Model response reached its output token limit")
@@ -384,12 +399,12 @@ def _aggregate(model, results):
                     "wall_ms": round((max(x[7] for x in results) - min(x[6] for x in results)) * 1000, 1) if results else None}
 
 
-def _review_batch(model, pack, config, provider):
+def _review_batch(model, pack, config, provider, deadline=None):
     system, data, by_location, refs, by_id = pack
     anchors = by_id if config.anchored_evidence else by_location
     return _request(model, system, data, config, provider,
                     lambda content: _result(content, anchors, refs, config, model.id),
-                    _finding_schema(config, anchors) if model.json_schema else None)
+                    _finding_schema(config, anchors) if model.json_schema else None, deadline)
 
 
 def _confirmation(content, candidates, *, anchored=False):
@@ -410,7 +425,7 @@ def _confirmation(content, candidates, *, anchored=False):
     return list(confirmed.values()), Counter({"unconfirmed_by_verifier": declined} if declined else {}), 0
 
 
-def _verify_batch(model, pack, issues, config, provider):
+def _verify_batch(model, pack, issues, config, provider, deadline=None):
     system, data, *_ = pack
     candidates = {x["id"]: x for x in issues}
     prompt, schema = _VERIFY_SYSTEM, _CONFIRM_SCHEMA
@@ -424,10 +439,10 @@ def _verify_batch(model, pack, issues, config, provider):
     payload = json.dumps({"input": json.loads(data), "candidates": issues}, ensure_ascii=False,
                          separators=(",", ":"))
     return _request(model, prompt, payload, config, provider,
-                    lambda body: _confirmation(body, candidates, anchored=config.anchored_evidence), schema)
+                    lambda body: _confirmation(body, candidates, anchored=config.anchored_evidence), schema, deadline)
 
 
-def _verification(pool, model, packs, issues, config, provider):
+def _verification(pool, model, packs, issues, config, provider, deadline=None):
     jobs = []
     checked = withheld = 0
     for index, pack in enumerate(packs):
@@ -439,7 +454,7 @@ def _verification(pool, model, packs, issues, config, provider):
                                                             -x["confidence"], x["id"]))[:12]
         checked += len(proposals)
         withheld += len(unique) - len(proposals)
-        jobs.append((index, pool.submit(_verify_batch, model, pack, proposals, config, provider)))
+        jobs.append((index, pool.submit(_verify_batch, model, pack, proposals, config, provider, deadline)))
     completed = {index: job.result() for index, job in jobs}
     rows = list(completed.values())
     _, stats = _aggregate(model, rows)
@@ -455,6 +470,7 @@ def _request_status(row):
 def run_review(config, files, refs=(), *, mode="primary", static_only=False, provider=call,
                source=None, pr_text=None, warnings=()):
     started = time.perf_counter()
+    deadline = started + config.deadline if config.deadline else None
     batches, coverage = make_batches(files, config)
     if static_only:
         # The model budgets do not limit a deterministic scan: report what the scan covered.
@@ -504,7 +520,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             # Interleave reviewers so a large review cannot monopolize the queue.
             for pack in packs:
                 for model in models:
-                    jobs[model.id].append(pool.submit(_review_batch, model, pack, config, provider))
+                    jobs[model.id].append(pool.submit(_review_batch, model, pack, config, provider, deadline))
             per_model = {m.id: [job.result() for job in jobs[m.id]] for m in models}
             for model in models:
                 results[model.id], stats[model.id] = _aggregate(model, per_model[model.id])
@@ -514,7 +530,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
                 verifier = next(m for m in config.models if m.id == config.verify_with)
                 # Shadow models cannot change the primary's verification budget or verdict.
                 verification, verifier_rows = _verification(
-                    pool, verifier, packs, results[config.primary], config, provider)
+                    pool, verifier, packs, results[config.primary], config, provider, deadline)
                 for index, row in verifier_rows.items():
                     context_trace[index]["verifier"] = {"model": verifier.id, "status": _request_status(row)}
     proposed = (results["static"] + results[config.primary] if verification is not None else

@@ -1,5 +1,6 @@
 """Command-line entry point for local review, GitHub delivery, and evaluation."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ from .context import local_refs
 from .dependencies import DependencyError, add_command as add_dependency_command
 from .diff import from_unified
 from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, Skipped, already_reviewed, changed_since,
-                     github_refs, last_reviewed_head, publish, review_publisher, scope_to, snapshot)
+                     github_refs, last_reviewed_head, publish, review_publisher, reviews_since, scope_to, snapshot)
 from .gitlocal import GitError, blob_at, root_of, snapshot as git_snapshot
 from .history import VERDICTS, feedback, metrics, record
 from .redact import redact
@@ -156,22 +157,41 @@ def _github(args):
     else:
         config = load_config()
     _requires_models(config, args)
-    if args.publish and not args.static_only and config.verify_with and args.publish_scope != "primary":
+    def skip(reason):
+        _emit({"schema": 1, "skipped": reason, "review_mode": args.review_mode}, args)
+        return 0
+    if config.skip_bots and pr.author_is_bot:
+        return skip("The PR was opened by a bot account and review.skip_bots is on")
+    if config.skip_label and any(x.casefold() == config.skip_label.casefold() for x in pr.labels):
+        return skip(f"The PR carries the {config.skip_label} label")
+    if config.max_reviews_per_hour and args.publish and publisher:
+        since = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if reviews_since(api, pr, publisher, since) >= config.max_reviews_per_hour:
+            return skip(f"This PR already had {config.max_reviews_per_hour} review(s) in the last hour")
+    static_only = args.static_only
+    limited = None
+    if config.max_changed_lines and pr.changed_lines > config.max_changed_lines and not static_only:
+        # A very large PR gets the fast deterministic check; the models would mostly hit their budgets.
+        static_only = True
+        limited = {"changed_lines": pr.changed_lines, "max_changed_lines": config.max_changed_lines}
+    if args.publish and not static_only and config.verify_with and args.publish_scope != "primary":
         raise ConfigError("Verified publication requires --publish-scope primary; compare mode still reports shadow models")
-    refs, warnings = ((), ()) if args.static_only else github_refs(
+    refs, warnings = ((), ()) if static_only else github_refs(
         api, GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or token), pr, config)
     if args.publish and any(r.private for r in refs):
         raise GitHubError("Private linked context requires report-only mode")
-    report = run_review(config, review_files, refs, mode=args.mode, static_only=args.static_only, pr_text=pr.text,
+    report = run_review(config, review_files, refs, mode=args.mode, static_only=static_only, pr_text=pr.text,
                         source={"kind": "github", "repo": pr.repo, "pr": pr.number,
                                 "base": pr.base, "head": pr.head}, warnings=warnings)
     report["review_mode"] = args.review_mode
     if scope is not None:
         report["incremental"] = scope
+    if limited is not None:
+        report["limited"] = limited
     if pr.diff_base is not None:
         report["source"]["diff_base"] = pr.diff_base
     primary = args.publish_scope == "primary" and args.publish
-    ids = [config.primary] if primary and not args.static_only else list(report["models"])
+    ids = [config.primary] if primary and not static_only else list(report["models"])
     findings = publication_findings(report, args.publish_scope) if args.publish else report["findings"]
     code = _status(report, args.fail_on, ids, findings)
     if args.publish:
