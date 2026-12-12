@@ -6,10 +6,23 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
+# Error bodies are never returned or logged; only these known markers are recognized in them.
+_ERROR_MARKERS = {b"empty response content": "empty_response"}
+
+
 class RequestError(RuntimeError):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, reason=None):
         super().__init__(message)
         self.status = status
+        self.reason = reason
+
+
+def _error_reason(exc):
+    try:
+        head = exc.read(4096).lower()
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    return next((reason for marker, reason in _ERROR_MARKERS.items() if marker in head), None)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -27,8 +40,9 @@ def json_request(url, *, headers=None, method="GET", body=None, timeout=30, limi
         with build_opener(*handlers).open(req, timeout=timeout) as resp:
             raw = resp.read(limit + 1)
     except HTTPError as exc:
+        reason = _error_reason(exc)
         exc.close()
-        raise RequestError(f"HTTP {exc.code}", exc.code) from None
+        raise RequestError(f"HTTP {exc.code}", exc.code, reason) from None
     except (URLError, OSError, http.client.HTTPException, ValueError):
         raise RequestError("Network or TLS error") from None
     if len(raw) > limit:

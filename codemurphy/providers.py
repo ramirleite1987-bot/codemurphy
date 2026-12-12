@@ -7,6 +7,8 @@ from .http import RequestError, json_request
 
 # Statuses that usually mean a busy or briefly broken provider: one more try often succeeds.
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+EMPTY_RESPONSE_ERROR = ("Model returned no answer: its output tokens went to reasoning "
+                        "(provider reported an empty response); use a non-reasoning model or more output tokens")
 
 
 class ModelError(RuntimeError):
@@ -77,6 +79,10 @@ def call(model, system, data, timeout, *, schema=None):
         result = json_request(model.base_url + path, method="POST", headers=headers,
                               body=payload, timeout=timeout)
     except RequestError as exc:
+        if exc.reason == "empty_response":
+            # The model used its whole output budget (usually on reasoning) and wrote no answer; the same
+            # request would do it again, so it is not retried.
+            raise ModelError(EMPTY_RESPONSE_ERROR) from None
         raise ModelError(str(exc), retryable=exc.status in RETRYABLE_STATUSES) from None
     try:
         usage = result.get("usage") or {}

@@ -268,3 +268,50 @@ class RetryTests(TestCase):
                  self.assertRaises(ModelError) as caught:
                 call(model, "s", "{}", 5)
             self.assertIs(caught.exception.retryable, retryable)
+
+
+class EmptyResponseTests(TestCase):
+    def serve(self, status, body):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def test_marker_is_recognized_without_exposing_the_body(self):
+        from codemurphy.http import RequestError, json_request
+        url = self.serve(500, b'{"error":"empty response content","secret":"do-not-leak"}')
+        with self.assertRaises(RequestError) as caught:
+            json_request(url, method="POST", body={})
+        self.assertEqual((caught.exception.status, caught.exception.reason, str(caught.exception)),
+                         (500, "empty_response", "HTTP 500"))
+
+    def test_other_errors_have_no_reason(self):
+        from codemurphy.http import RequestError, json_request
+        with self.assertRaises(RequestError) as caught:
+            json_request(self.serve(500, b'{"error":"upstream"}'), method="POST", body={})
+        self.assertIsNone(caught.exception.reason)
+
+    def test_empty_response_is_reported_and_not_retried(self):
+        from codemurphy.providers import EMPTY_RESPONSE_ERROR, call
+        url = self.serve(500, b'{"error":"empty response content"}')
+        cfg = load_config({"models": [{"id": "m", "model": "fixture", "api_key_env": None, "base_url": url}]})
+        calls = []
+        def provider(*args, **kwargs):
+            calls.append(1)
+            return call(*args, **kwargs)
+        with patch("codemurphy.review.time.sleep") as sleep:
+            stats = run_review(cfg, [parse_patch("a.py", "@@ -0,0 +1 @@\n+a = 1")], provider=provider)["models"]["m"]
+        self.assertEqual((len(calls), stats["errors"]), (1, [EMPTY_RESPONSE_ERROR]))
+        sleep.assert_not_called()
