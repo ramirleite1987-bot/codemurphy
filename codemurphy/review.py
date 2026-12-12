@@ -342,20 +342,25 @@ def percentile95(values):
 
 DEADLINE_ERROR = "Review deadline reached before this request"
 _MIN_REQUEST_SECONDS = 5
+_RETRY_PAUSE = 1
 
 
 def _request(model, system, data, config, provider, parse, schema=None, deadline=None):
     started = time.perf_counter()
     reply = None
+    retried = False
     try:
-        timeout = config.timeout
-        if deadline is not None:
-            remaining = int(deadline - started)
-            if remaining < _MIN_REQUEST_SECONDS:
-                raise ModelError(DEADLINE_ERROR)
-            timeout = min(timeout, remaining)
-        options = {"schema": schema} if model.json_schema else {}
-        reply = provider(model, system, data, timeout, **options)
+        while True:
+            try:
+                reply = _call(model, system, data, config, provider, schema, deadline)
+                break
+            except ModelError as exc:
+                # One more try for a provider-side failure, and only while the deadline leaves room for it.
+                if retried or not exc.retryable or (
+                        deadline is not None and deadline - time.perf_counter() < _MIN_REQUEST_SECONDS + _RETRY_PAUSE):
+                    raise
+                retried = True
+                time.sleep(_RETRY_PAUSE)
         stop = getattr(reply, "stop_reason", None)
         if stop == "output_limit":
             raise ModelError("Model response reached its output token limit")
@@ -365,9 +370,20 @@ def _request(model, system, data, config, provider, parse, schema=None, deadline
         error = None
     except ModelError as exc:
         issues, rejected, filtered = [], Counter(), 0
-        error = str(exc)
+        error = f"{exc} (after a retry)" if retried else str(exc)
     ended = time.perf_counter()
     return issues, rejected, filtered, reply, error, round((ended - started) * 1000, 1), started, ended
+
+
+def _call(model, system, data, config, provider, schema, deadline):
+    timeout = config.timeout
+    if deadline is not None:
+        remaining = int(deadline - time.perf_counter())
+        if remaining < _MIN_REQUEST_SECONDS:
+            raise ModelError(DEADLINE_ERROR)
+        timeout = min(timeout, remaining)
+    options = {"schema": schema} if model.json_schema else {}
+    return provider(model, system, data, timeout, **options)
 
 
 def _sum_known(values):

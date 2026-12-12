@@ -5,8 +5,14 @@ import os
 from .http import RequestError, json_request
 
 
+# Statuses that usually mean a busy or briefly broken provider: one more try often succeeds.
+RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
 class ModelError(RuntimeError):
-    pass
+    def __init__(self, message, *, retryable=False):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 @dataclass(frozen=True)
@@ -71,7 +77,7 @@ def call(model, system, data, timeout, *, schema=None):
         result = json_request(model.base_url + path, method="POST", headers=headers,
                               body=payload, timeout=timeout)
     except RequestError as exc:
-        raise ModelError(str(exc)) from None
+        raise ModelError(str(exc), retryable=exc.status in RETRYABLE_STATUSES) from None
     try:
         usage = result.get("usage") or {}
         if anthropic:

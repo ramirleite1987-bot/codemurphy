@@ -212,6 +212,11 @@ Para manter a revisão curta e evitar reprocessar o mesmo PR, configure em
 - `max_reviews_per_hour`: no máximo essa quantidade de revisões publicadas
   por PR na última hora; as demais execuções terminam sem chamar modelos.
 
+Uma chamada que falha com HTTP 429 ou 5xx é repetida uma vez, após 1 segundo,
+se o prazo ainda deixar tempo. Quando alguma chamada falha, a Action também
+emite um aviso na execução, porque a revisão ficou incompleta mesmo com o job
+verde.
+
 Para menos ruído, suba `min_severity` para `high` e reduza `max_comments`.
 A Action usa o `python3` do runner quando ele é 3.11 ou mais novo, sem
 baixar Python; use `system-python: 'false'` para sempre usar setup-python.

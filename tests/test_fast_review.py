@@ -12,7 +12,7 @@ from codemurphy.cli import main
 from codemurphy.config import ConfigError, load_config
 from codemurphy.diff import parse_patch
 from codemurphy.github import reviews_since, snapshot
-from codemurphy.providers import Reply
+from codemurphy.providers import ModelError, Reply
 from codemurphy.render import markdown
 from codemurphy.review import DEADLINE_ERROR, config_fingerprint, run_review
 
@@ -183,3 +183,60 @@ class CliGateTests(TestCase):
         self.assertEqual(report["limited"], {"changed_lines": 40, "max_changed_lines": 25})
         self.assertEqual(report["mode"], "static")
         self.assertIn("review.max_changed_lines (25): models were not called", markdown(report))
+
+
+class RetryTests(TestCase):
+    FILES = [parse_patch("a.py", "@@ -0,0 +1 @@\n+a = 1")]
+
+    def provider(self, *outcomes):
+        calls = []
+        def provider(model, system, data, timeout):
+            calls.append(timeout)
+            outcome = outcomes[len(calls) - 1]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return Reply('{"findings": []}', 1, 1)
+        return provider, calls
+
+    def run_with(self, provider, review=None):
+        cfg = load_config({"models": [MODEL], "review": review or {}})
+        with patch("codemurphy.review.time.sleep") as sleep:
+            report = run_review(cfg, self.FILES, provider=provider)
+        return report["models"]["m"], sleep
+
+    def test_a_provider_failure_is_retried_once(self):
+        provider, calls = self.provider(ModelError("HTTP 500", retryable=True), "ok")
+        stats, sleep = self.run_with(provider)
+        self.assertEqual((len(calls), stats["failed_requests"], stats["errors"]), (2, 0, []))
+        sleep.assert_called_once()
+
+    def test_a_second_failure_is_reported_with_the_retry(self):
+        provider, calls = self.provider(*[ModelError("HTTP 503", retryable=True)] * 2)
+        stats, _ = self.run_with(provider)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(stats["errors"], ["HTTP 503 (after a retry)"])
+
+    def test_client_errors_are_not_retried(self):
+        provider, calls = self.provider(ModelError("HTTP 400"), "ok")
+        stats, _ = self.run_with(provider)
+        self.assertEqual((len(calls), stats["errors"]), (1, ["HTTP 400"]))
+
+    def test_no_retry_without_time_left_before_the_deadline(self):
+        provider, calls = self.provider(ModelError("HTTP 500", retryable=True), "ok")
+        cfg = load_config({"models": [MODEL], "review": {"deadline": 30}})
+        clock = iter([1000.0, 1000.0, 1000.0, 1026.0] + [1026.0] * 50)
+        with patch("codemurphy.review.time.perf_counter", side_effect=lambda: next(clock)), \
+             patch("codemurphy.review.time.sleep"):
+            stats = run_review(cfg, self.FILES, provider=provider)["models"]["m"]
+        self.assertEqual((len(calls), stats["errors"]), (1, ["HTTP 500"]))
+
+    def test_http_status_decides_what_is_retryable(self):
+        from codemurphy.http import RequestError
+        from codemurphy.providers import call
+        model = load_config({"models": [MODEL]}).models[0]
+        for status, retryable in ((500, True), (429, True), (502, True), (400, False), (401, False), (None, False)):
+            with self.subTest(status=status), \
+                 patch("codemurphy.providers.json_request", side_effect=RequestError("x", status)), \
+                 self.assertRaises(ModelError) as caught:
+                call(model, "s", "{}", 5)
+            self.assertIs(caught.exception.retryable, retryable)
