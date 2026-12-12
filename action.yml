@@ -142,4 +142,18 @@ runs:
         fi
         printf 'report-path=%s\n' "$report" >> "$GITHUB_OUTPUT"
         cd -- "$GITHUB_ACTION_PATH"
-        "${CM_PYTHON:-python}" -E -s -m codemurphy "${args[@]}"
+        status=0
+        "${CM_PYTHON:-python}" -E -s -m codemurphy "${args[@]}" || status=$?
+        # A failed model request is not a clean PR: say so on the run, even when the caller tolerates the failure.
+        if [[ -s "$report" ]]; then
+          "${CM_PYTHON:-python}" -I -c '
+        import json, sys
+        report = json.load(open(sys.argv[1], encoding="utf-8"))
+        for model, stats in (report.get("models") or {}).items():
+            if stats.get("failed_requests"):
+                failed, total = stats.get("failed_requests"), stats.get("requests")
+                errors = "; ".join(stats.get("errors") or ())[:300]
+                print(f"::warning title=CodeMurphy::{model}: {failed}/{total} model requests failed ({errors}). The review is incomplete.")
+        ' "$report" || true
+        fi
+        exit "$status"
