@@ -215,7 +215,10 @@ Para manter a revisão curta e evitar reprocessar o mesmo PR, configure em
   por PR na última hora; as demais execuções terminam sem chamar modelos.
 
 Uma chamada que falha com HTTP 429 ou 5xx é repetida uma vez, após 1 segundo,
-se o prazo ainda deixar tempo. Quando alguma chamada falha, a Action também
+se o prazo ainda deixar tempo. Quando o provedor avisa que o modelo não escreveu
+nenhuma resposta (por exemplo, a Cline devolve HTTP 500 com "empty response
+content" quando o modelo gasta todos os tokens raciocinando), a chamada não é
+repetida e o erro diz isso. Quando alguma chamada falha, a Action também
 emite um aviso na execução, porque a revisão ficou incompleta mesmo com o job
 verde.
 
