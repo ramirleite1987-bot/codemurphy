@@ -315,3 +315,17 @@ class EmptyResponseTests(TestCase):
             stats = run_review(cfg, [parse_patch("a.py", "@@ -0,0 +1 @@\n+a = 1")], provider=provider)["models"]["m"]
         self.assertEqual((len(calls), stats["errors"]), (1, [EMPTY_RESPONSE_ERROR]))
         sleep.assert_not_called()
+
+
+class OutputTokenCeilingTests(TestCase):
+    def model(self, tokens):
+        return load_config({"models": [dict(MODEL, max_output_tokens=tokens)]}).models[0]
+
+    def test_reasoning_models_can_get_a_large_output_budget(self):
+        self.assertEqual(self.model(64000).max_output_tokens, 64000)
+        self.assertEqual(self.model(128000).max_output_tokens, 128000)
+
+    def test_the_ceiling_still_applies(self):
+        for tokens in (128001, 255):
+            with self.subTest(tokens=tokens), self.assertRaises(ConfigError):
+                self.model(tokens)

@@ -94,6 +94,9 @@ def match_path(path, pattern):
 # max_output_tokens, so a reasoning model left at its default can end a batch
 # at the output limit before it writes the review.
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+# Reasoning models such as the Cline Pass DeepSeek can spend 30-40k tokens thinking about a
+# 3000-character batch before they answer, so the ceiling leaves room for that.
+MAX_OUTPUT_TOKENS = 128000
 
 
 @dataclass(frozen=True)
@@ -249,7 +252,7 @@ def _model(value):
     if (prices[0] is None) != (prices[1] is None):
         raise ConfigError("Set both per-million prices or leave both unset")
     return Model(identifier, provider, string(m.get("model"), "model.model", 180), url,
-                 key_env, *prices, integer(m.get("max_output_tokens", 2400), "max_output_tokens", 256, 16000), param, json_mode, json_schema, temperature,
+                 key_env, *prices, integer(m.get("max_output_tokens", 2400), "max_output_tokens", 256, MAX_OUTPUT_TOKENS), param, json_mode, json_schema, temperature,
                  effort)
 
 

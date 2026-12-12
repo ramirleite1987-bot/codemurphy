@@ -192,7 +192,7 @@ function modelCard(model, index) {
       onchange: (e) => set("model", e.target.value.trim()) })),
     field("Variável da chave", keyEnv),
     field("Raciocínio", effort),
-    field("Máx. tokens de saída", num("max_output_tokens", { min: 256, max: 16000, step: 256 })),
+    field("Máx. tokens de saída", num("max_output_tokens", { min: 256, max: 128000, step: 256 })),
     field("US$/M entrada", num("input_usd_per_million", { min: 0, step: "0.01" })),
     field("US$/M saída", num("output_usd_per_million", { min: 0, step: "0.01" })),
     el("button", { type: "button", disabled: models.length <= 1, onclick: () => {
