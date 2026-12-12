@@ -85,6 +85,36 @@ explicitamente ligados devem estar acessíveis. Um arquivo de `context.files`
 com mais de 32 000 bytes fica de fora com um aviso; para usar parte dele,
 aponte um trecho com `context.excerpts`, que aceita arquivos de até 1 MB.
 
+### Contexto automático em Python
+
+Em `context.python_files`, indique os arquivos nos quais o CodeMurphy pode
+procurar definições, chamadas e testes. Inclua o módulo alterado se quiser
+encontrar quem chama uma função quando só o corpo dela mudou.
+
+```json
+{
+  "context": {
+    "python_files": ["src/commission.py", "src/checkout.py", "tests/test_commission.py"]
+  }
+}
+```
+
+O CodeMurphy lê até 12 arquivos `.py` de até 128 000 bytes cada, na base
+do diff quando conhecida. Ele aplica os filtros de caminho da revisão,
+oculta credenciais reconhecidas e analisa a sintaxe sem importar os módulos.
+Em cada lote, seleciona até três trechos de outros arquivos, com até 20 linhas
+por trecho, dentro de `review.max_context_chars`. Os trechos e arquivos
+explícitos têm prioridade. O relatório registra os intervalos em
+`context_trace` com IDs `project:python:NN`.
+
+A busca associa chamadas diretas a nomes de funções e classes de nível
+superior. Ignora nomes com mais de uma definição nos arquivos indexados.
+Métodos, aliases e chamadas dinâmicas podem ficar de fora. A correspondência
+por nome é uma pista que o revisor precisa conferir. A lista vazia desativa
+o recurso e é o padrão.
+
+### Trechos explícitos
+
 Para enviar um trecho específico do commit base, use `context.excerpts`.
 O exemplo abaixo inclui até 15 linhas, a partir de uma âncora única no
 arquivo, quando o lote tiver mudanças em um caminho correspondente:
@@ -122,6 +152,9 @@ arquivos gerados e `review.categories` para ajustar o escopo. `*` casa
 dentro de um segmento; `**` atravessa diretórios. Ajuste
 `min_severity`, `min_confidence`, `max_comments`, `max_parallel` e os
 orçamentos `chunk_chars`, `max_diff_chars`, `max_context_chars` e `max_batches`.
+Remoções seguidas das respectivas adições ficam no mesmo lote se o bloco
+couber em `chunk_chars`. Se o orçamento total não comportar esse bloco, a
+revisão fica parcial. Blocos maiores que um lote são divididos por linha.
 A confiança é declarada pelo modelo; calibre o limiar com casos rotulados.
 Use `review.structured_comments: true` para exigir gatilho, impacto, correção
 e uma forma de verificar cada achado. Com `review.verify_with`, outro
@@ -147,13 +180,22 @@ Se o provedor informar que atingiu o teto de saída, o lote falha com esse
 motivo e o uso de tokens continua registrado. `--mode compare` permite uma
 segunda opinião independente sem confundi-la com a etapa de confirmação.
 
+Com `review.github_suggestions: true` e `review.verify_with`, o revisor
+pode propor a substituição de uma linha adicionada. O verificador precisa
+aprovar o código separadamente para que o botão de aplicar a sugestão
+apareça no comentário inline. A aplicação fica a critério de quem revisa
+o PR. Veja os [critérios de publicação](docs/review-modes.md).
+
 ## GitHub Actions
 
 O [workflow deste repositório](.github/workflows/codemurphy.yml) usa um
 GitHub App para publicar como **`codemurphy[bot]`**. Ele envia uma aprovação
 ou solicita alterações na PR. Os apontamentos de linha aparecem na mesma
-revisão. O veredito exige cobertura integral e confirmação dos candidatos
-do modelo principal. Uma falha suspende a publicação.
+revisão. O veredito exige cobertura integral e verificação dos candidatos
+do modelo principal. Uma falha suspende a publicação. Achados altos ou
+críticos dentro do escopo passam pelo verificador mesmo abaixo de
+`min_confidence`. Se houver divergência sobre um deles, o robô suspende
+a aprovação e indica a linha para revisão humana.
 
 Siga o [guia de ativação do GitHub App](docs/github-app.md) para instalar
 o App, configurar as credenciais no GitHub e habilitar o workflow.

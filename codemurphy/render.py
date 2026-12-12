@@ -6,6 +6,20 @@ import unicodedata
 from .redact import redact
 
 
+def safe_replacement(line, code):
+    """Only a whole, single added line can be offered as an editable GitHub suggestion."""
+    def indent(text):
+        return text[:len(text) - len(text.lstrip())]
+
+    if (line.kind != "+" or line.secret or not isinstance(code, str) or not 0 < len(code) <= 500
+            or not code.strip() or code.strip() == line.text.strip()
+            or indent(code) != indent(line.text)):
+        return False
+    return (all(c == "\t" or c.isprintable() for c in code)
+            and not any(marker in code for marker in ("```", "<!--", "-->"))
+            and "[REDACTED" not in code and "[REDACTED" not in line.text and redact(code) == code)
+
+
 def plain(value):
     text = "".join(c for c in redact(str(value)) if unicodedata.category(c) not in ("Cc", "Cf", "Cs")
                    or c in ("\n", "\t"))
@@ -121,6 +135,14 @@ def markdown(report, *, summary=False, issues=None):
         lines.append("\nSecond review skipped because no changed path matched `review.verify_paths`.")
     if verification := report.get("verification"):
         reviewer = plain(verification['reviewer'])
+        if escalated := verification.get("escalated_ids"):
+            lines.append(f"\nSent {len(escalated)} serious findings below the confidence threshold for verification.")
+        if unresolved := set(verification.get("unresolved_ids", ())):
+            if not (summary and report["private_context"]):
+                for issue in report["candidates"][report["primary"]]:
+                    if issue["id"] in unresolved:
+                        lines.append(f"\nManual review required at {plain(issue['path'])}:{issue['line']} "
+                                     f"({issue['side']}) · {plain(issue['title'])}")
         if not verification["requests"]:
             lines.append(f"\nVerifier ({reviewer}) not called: no eligible primary findings.")
         else:
@@ -146,6 +168,8 @@ def markdown(report, *, summary=False, issues=None):
         lines += ["", f"### {plain(item['path'])}:{item['line']} ({item['side']})", "",
                   comment(item, language=report.get("language", "English")), "", "Reviewers: " + ", ".join(plain(x) for x in item["sources"]),
                   f"Finding ID: `{item['id']}`"]
-    if not issues:
+    if not issues and (report.get("verification") or {}).get("unresolved_ids"):
+        lines.append("\nApproval suspended pending manual review of serious findings.")
+    elif not issues:
         lines.append("\nNo findings met the review policy.")
     return "\n".join(lines) + "\n"

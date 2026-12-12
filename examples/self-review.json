@@ -22,10 +22,11 @@
     "structured_comments": true,
     "anchored_evidence": true,
     "verify_with": "verifier",
+    "github_suggestions": true,
     "max_comments": 4,
     "chunk_chars": 24000,
-    "max_diff_chars": 160000,
-    "max_batches": 8,
+    "max_diff_chars": 240000,
+    "max_batches": 12,
     "instructions": "Abra o título com a falha observável. Para o mesmo exemplo de entrada, mostre o que acontecia antes e depois. Dê a menor correção e um teste com resultado esperado. Evite repetir o título nos demais campos.",
     "rules": [
       {
@@ -33,7 +34,7 @@
         "instructions": "Confira se mudanças de base ou head, falhas de lote e revisões parciais permitem postar um veredito indevido. Distinga comment de approve-reject."
       },
       {
-        "paths": ["codemurphy/review.py", "codemurphy/context.py", "codemurphy/diff.py"],
+        "paths": ["codemurphy/review.py", "codemurphy/context.py", "codemurphy/python_context.py", "codemurphy/diff.py"],
         "instructions": "Trace a linha alterada até a citação e o comentário. Em lotes mistos confira o caminho, o lado e o intervalo da referência. Para alegar lentidão, identifique o trabalho repetido e a dimensão que o multiplica."
       },
       {
@@ -43,6 +44,18 @@
     ]
   },
   "context": {
+    "python_files": [
+      "codemurphy/review.py",
+      "codemurphy/github.py",
+      "codemurphy/cli.py",
+      "codemurphy/config.py",
+      "codemurphy/context.py",
+      "codemurphy/diff.py",
+      "codemurphy/providers.py",
+      "codemurphy/render.py",
+      "tests/test_github.py",
+      "tests/test_review.py"
+    ],
     "excerpts": [
       {
         "path": "docs/review-modes.md",

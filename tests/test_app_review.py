@@ -95,11 +95,14 @@ class AppReviewTests(unittest.TestCase):
                 def provider(model, system, data, timeout):
                     if model.id == "verifier":
                         [candidate] = json.loads(data)["candidates"]
-                        return Reply(json.dumps({"confirmed": [{"id": candidate["id"]}]}), 4, 1)
+                        self.assertEqual(candidate["replacement"], "test = False")
+                        return Reply(json.dumps({"confirmed": [{"id": candidate["id"], "approve_replacement": True}]}),
+                                     4, 1)
                     item = {"anchor_id": "D1", "severity": "high", "category": "correctness",
                             "confidence": .95, "title": "Modo de teste ativo em produção",
                             "trigger": "Ao iniciar em produção.", "impact": "O modo de teste fica ativo.",
                             "before_behavior": "O ambiente controlava o modo.",
+                            "replacement": "test = False",
                             "suggestion": "Leia a configuração.", "verification": "Teste em produção simulada."}
                     return Reply(json.dumps({"findings": [item] if proposal else []}), 10, 4)
 
@@ -123,6 +126,7 @@ class AppReviewTests(unittest.TestCase):
                 self.assertEqual(len(review["comments"]), int(proposal))
                 if proposal:
                     self.assertIn("Leia a configuração", review["comments"][0]["body"])
+                    self.assertIn("```suggestion\ntest = False\n```", review["comments"][0]["body"])
                 for status, expected in ((report["publication"], event), ("already-posted (" + event + ")", None),
                                          ("withheld", None), ("failed", None)):
                     data = review_events({**report, "publication": status}, command="github", exit_code=code,

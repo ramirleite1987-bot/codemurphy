@@ -1,5 +1,6 @@
 """Turn unified patches into bounded, verifiable review input."""
 from dataclasses import dataclass
+from itertools import groupby
 import json
 import re
 
@@ -19,6 +20,7 @@ class Line:
     kind: str
     text: str
     secret: bool = False
+    base_number: int | None = None
 
     @property
     def changed(self):
@@ -50,6 +52,9 @@ def parse_patch(path, patch, expected=None, previous_path=None):
             old, new = int(h[1]), int(h[3])
             remaining_old = int(h[2]) if h[2] is not None else 1
             remaining_new = int(h[4]) if h[4] is not None else 1
+            # A zero-length old range is numbered after its preceding line.
+            if not remaining_old:
+                old += 1
             active = True
             continue
         kind = raw[:1]
@@ -69,7 +74,8 @@ def parse_patch(path, patch, expected=None, previous_path=None):
         b = right.line(value) if take_new else (value, False)
         clean = a[0] if a[0] != value else b[0]
         side = "RIGHT" if take_new else "LEFT"
-        lines.append(Line(path, side, new if take_new else old, kind, clean, a[1] or b[1]))
+        lines.append(Line(path, side, new if take_new else old, kind, clean, a[1] or b[1],
+                          old if take_old else old - 1))
         if take_old:
             old += 1
             remaining_old -= 1
@@ -160,6 +166,27 @@ def scan_coverage(files, config: Config):
             "partial": scanned != total or bool(truncated)}
 
 
+def _diff_blocks(lines, config):
+    """Keep consecutive removals and their replacements in one request when they fit."""
+    def cost(line):
+        row = json.dumps(line.row(), ensure_ascii=False, separators=(",", ":"))
+        return len(row) + 1 + (10 if config.anchored_evidence else 0)
+
+    for changed, group in groupby(lines, key=lambda line: line.changed):
+        if not changed:
+            for line in group:
+                yield (line,), cost(line)
+            continue
+        block = tuple(group)
+        costs = [cost(line) for line in block]
+        total = sum(costs)
+        if total <= config.chunk_chars and block[0].kind == "-" and block[-1].kind == "+":
+            yield block, total
+        else:
+            for line, size in zip(block, costs, strict=True):
+                yield (line,), size
+
+
 def make_batches(files, config: Config):
     batches, batch = [], []
     spent = size = reviewed = total = excluded = missing = truncated = 0
@@ -176,23 +203,21 @@ def make_batches(files, config: Config):
         total += file.expected
         missing += file.missing
         truncated += file.incomplete
-        for line in file.lines:
-            cost = len(json.dumps(line.row(), ensure_ascii=False, separators=(",", ":"))) + 1
-            if config.anchored_evidence:
-                cost += 10  # Reserve room for the per-row anchor ID or null.
-            if cost > config.chunk_chars:
+        for block, cost in _diff_blocks(file.lines, config):
+            if cost > config.chunk_chars or spent + cost > config.max_diff_chars:
                 continue
             if size + cost > config.chunk_chars:
                 flush()
-            if len(batches) >= config.max_batches or spent + cost > config.max_diff_chars:
-                continue
+            if len(batches) >= config.max_batches:
+                break
             # Don't let unchanged context alone exhaust the whole diff budget.
-            if not line.changed and config.max_diff_chars - spent < config.chunk_chars // 3:
+            if not block[0].changed and config.max_diff_chars - spent < config.chunk_chars // 3:
                 continue
-            batch.append(line)
+            batch.extend(block)
             spent += cost
             size += cost
-            reviewed += line.changed
+            if block[0].changed:
+                reviewed += len(block)
     flush()
     return batches, {"files": len(files), "excluded_files": excluded, "unreviewable_files": missing,
                      "incomplete_patches": truncated, "eligible_lines": total, "reviewed_lines": reviewed,

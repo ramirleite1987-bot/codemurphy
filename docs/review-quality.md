@@ -19,17 +19,18 @@ Para outro projeto, substitua as regras, os caminhos e as âncoras pelos contrat
 Na raiz do repositório com o histórico Git disponível, rode sem credenciais:
 
 ```sh
-python -m examples.benchmark.replay 68a9ec6 examples/codemurphy.json examples/self-review.json
+python -m examples.benchmark.replay 20c0f64 examples/codemurphy.json examples/self-review.json
 ```
 
-A simulação cobre dez commits do histórico principal até `68a9ec6`, inclusive. O provedor local responde com uma lista vazia, então a simulação não inclui chamadas ao verificador. Cada mediana de tempo no JSON usa nove execuções de `run_review` com o diff e as referências já carregados. As contagens abaixo correspondem a uma passagem pelos dez diffs.
+A simulação cobre dez commits do histórico principal até `20c0f64`, inclusive. O provedor local responde com uma lista vazia, então a simulação não inclui chamadas ao verificador. Cada mediana de tempo no JSON usa nove execuções de `run_review` com o diff e as referências já carregados. As contagens abaixo correspondem a uma passagem pelos dez diffs.
 
 | Perfil | Linhas alteradas preparadas | Diffs parciais | Chamadas simuladas | Caracteres de sistema e entrada |
 | --- | ---: | ---: | ---: | ---: |
-| Exemplo geral | 2.867 de 3.297 | 2 | 31 | 527.405 |
-| Específico para o CodeMurphy | 3.297 de 3.297 | 0 | 22 | 491.421 |
+| Exemplo geral, 0.7.0 | 3.202 de 4.570 | 3 | 33 | 593.311 |
+| Perfil do CodeMurphy, 0.6.3 | 4.081 de 4.570 | 1 | 28 | 639.848 |
+| Perfil do CodeMurphy, 0.7.0 | 4.570 de 4.570 | 0 | 31 | 801.887 |
 
-Os dois diffs parciais foram o painel (`6621d35`) e a telemetria (`efcb047`). O perfil específico usa lotes de até 24 mil caracteres, orçamento de 160 mil por diff e até oito lotes. O exemplo geral usa 14 mil, 80 mil e doze. Também mudam os prompts e as referências. Os números comparam perfis inteiros. Lotes maiores podem aumentar a latência de uma chamada e diluir a atenção do modelo. Caracteres não medem tokens faturados, e preparar todas as linhas não garante encontrar todos os bugs.
+Para reproduzir a linha da versão 0.6.3, execute o mesmo comando com o código e o perfil de `20c0f64`. Nessa versão, o commit `20035da` deixou de fora 489 linhas de testes. A versão 0.7.0 mantém o lote de até 24 mil caracteres, aumenta o orçamento de 160 mil para 240 mil por diff e permite até doze lotes. Também seleciona contexto Python e solicita sugestões aplicáveis. Foram três chamadas simuladas a mais e um aumento de 25,3% nos caracteres de entrada do perfil do projeto. Caracteres não medem tokens faturados, e preparar todas as linhas não garante encontrar todos os bugs.
 
 ## Calibração por feedback
 

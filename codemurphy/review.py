@@ -15,6 +15,7 @@ from .context import ReferenceIndex
 from .diff import make_batches, scan_coverage, scan_lines
 from .providers import ModelError, call
 from .redact import redact
+from .render import safe_replacement
 
 PROMPT_VERSION = 4
 LEGACY_PROMPT_VERSION = 3
@@ -93,9 +94,8 @@ Check that the stated trigger is reachable, the impact follows, severity is prop
 and the change and verification are actionable.
 Reject generic recommendations, missing preconditions, plausible-but-unproven defects, existing
 issues unrelated to the change, and claims that contradict the project's supplied contracts.
-Confirm only supported findings. Return only {"confirmed":[{"id":"exact candidate id",
-"quote":"exact candidate evidence from the changed line"}]}. If nothing is supported, return
-{"confirmed":[]}. Do not reword findings or invent IDs.
+Confirm only supported findings. If nothing is supported, return {"confirmed":[]}.
+Do not reword findings or invent IDs.
 """
 _POLICY = "\nTrusted project policy:\n"
 
@@ -111,8 +111,6 @@ def _list_schema(items):
 
 _STRING = {"type": "string"}
 _POSITIVE_LINE = {"type": "integer", "minimum": 1}
-_CONFIRM_SCHEMA = _object_schema({"confirmed": _list_schema(_object_schema(
-    {"id": _STRING, "quote": _STRING}))})
 
 
 def _finding_schema(config, anchors):
@@ -130,6 +128,7 @@ def _finding_schema(config, anchors):
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "title": _STRING, "trigger": _STRING, "impact": _STRING,
         "suggestion": _STRING, "verification": _STRING, "citations": _list_schema(citation),
+        **({"replacement": _STRING} if config.github_suggestions else {}),
     })
     return _object_schema({"findings": _list_schema(finding)})
 
@@ -157,7 +156,7 @@ def reviewer_metadata(config):
 def config_fingerprint(config):
     data = asdict(config)
     # Keep reviews using different context policies separate in the feedback history.
-    for field in ("files", "linked", "excerpts", "verify_paths"):
+    for field in ("files", "linked", "excerpts", "verify_paths", "github_suggestions", "python_files"):
         if not data[field]:
             del data[field]
     if not config.anchored_evidence:
@@ -185,7 +184,15 @@ def _system(config, rules, refs):
     if any(ref.applies_to for ref in refs):
         policy["context_scope"] = ("Use or cite a reference with applies_to only when the finding's "
                                    "diff path matches at least one of those patterns.")
+    if any(ref.id.startswith("project:python:") for ref in refs):
+        policy["python_context"] = ("Python excerpts are name matches in the base revision only. Check the "
+                                    "binding and changes in the diff before assuming the same behavior still applies.")
     system, example = (_ANCHORED_SYSTEM, _ANCHORED_EXAMPLE) if config.anchored_evidence else (_SYSTEM, _EXAMPLE)
+    if config.github_suggestions:
+        policy["replacement"] = ("Use an empty string unless a single RIGHT addition can be fixed entirely "
+                                 "by replacing that line. Provide only the complete replacement line, preserving "
+                                 "indentation. No Markdown, placeholders, secrets or unrelated edits.")
+        example = {**example, "replacement": ""}
     return (system + json.dumps({"findings": [example]}, ensure_ascii=True) +
             _POLICY + json.dumps(policy, ensure_ascii=True))
 
@@ -215,7 +222,7 @@ def _text(obj, key, limit, *, strip=True):
     return value.strip() if strip else value
 
 
-def _validate(item, anchors, refs, config, source):
+def _validate(item, anchors, refs, config, source, *, formal=False):
     if not isinstance(item, dict):
         raise FindingError("invalid_finding")
     if config.anchored_evidence:
@@ -244,6 +251,8 @@ def _validate(item, anchors, refs, config, source):
     else:
         detail = redact(_text(item, "detail", 1600))
     suggestion = redact(_text(item, "suggestion", 1200))
+    if config.github_suggestions and source == config.primary and safe_replacement(anchor, item.get("replacement")):
+        structured["replacement"] = item["replacement"]
     raw_citations = item.get("citations", [])
     if not isinstance(raw_citations, list) or len(raw_citations) > 5:
         raise FindingError("invalid_citations")
@@ -262,7 +271,10 @@ def _validate(item, anchors, refs, config, source):
             raise FindingError("context_quote_mismatch")
         citations.append({"id": ref.id, "repo": ref.repo, "commit": ref.commit,
                           "path": ref.path, "line": cite["line"]})
-    if SEVERITIES.index(severity) < SEVERITIES.index(config.min_severity) or confidence < config.min_confidence:
+    # A primary model's confidence alone must not clear a serious risk for auto-approval.
+    escalate = formal and config.verify_with and source == config.primary and severity in ("high", "critical")
+    if (SEVERITIES.index(severity) < SEVERITIES.index(config.min_severity)
+            or (confidence < config.min_confidence and not escalate)):
         return None
     return _issue(anchor.path, anchor.side, anchor.number, anchor.text.strip(), category, severity, confidence,
                   title, detail, suggestion, citations, source, structured)
@@ -277,7 +289,7 @@ def _json_answer(content):
         raise ModelError("Malformed review JSON") from None
 
 
-def _result(content, anchors, refs, config, source):
+def _result(content, anchors, refs, config, source, *, formal=False):
     obj = _json_answer(content)
     findings = obj.get("findings") if isinstance(obj, dict) else None
     if not isinstance(findings, list) or len(findings) > 20:
@@ -285,7 +297,7 @@ def _result(content, anchors, refs, config, source):
     accepted, rejected, filtered = [], Counter(), 0
     for item in findings:
         try:
-            issue = _validate(item, anchors, refs, config, source)
+            issue = _validate(item, anchors, refs, config, source, formal=formal)
         except FindingError as exc:
             rejected[str(exc)] += 1
         else:
@@ -333,10 +345,16 @@ def merge_findings(findings):
 
 
 def _confirmed(issues, verification):
-    if verification is None:
-        return issues
-    ids = set(verification["confirmed_ids"])
-    return [x for x in issues if "static" in x["sources"] or x["id"] in ids]
+    ids = set(verification["confirmed_ids"]) if verification else None
+    approved = set((verification or {}).get("approved_replacement_ids", ()))
+    results = []
+    for issue in issues:
+        if ids is not None and "static" not in issue["sources"] and issue["id"] not in ids:
+            continue
+        if "replacement" in issue and issue["id"] not in approved:
+            issue = {key: value for key, value in issue.items() if key != "replacement"}
+        results.append(issue)
+    return results
 
 
 def publication_findings(report, scope="primary"):
@@ -344,6 +362,12 @@ def publication_findings(report, scope="primary"):
         return report["findings"]
     issues = report["candidates"]["static"] + report["candidates"].get(report["primary"], [])
     return merge_findings(_confirmed(issues, report.get("verification")))
+
+
+def unresolved_serious(issues, verification):
+    confirmed = set(verification["confirmed_ids"])
+    return sorted(issue["id"] for issue in issues
+                  if issue["severity"] in ("high", "critical") and issue["id"] not in confirmed)
 
 
 def percentile95(values):
@@ -425,11 +449,11 @@ def _aggregate(model, results):
                     "wall_ms": round((max(x[7] for x in results) - min(x[6] for x in results)) * 1000, 1) if results else None}
 
 
-def _review_batch(model, pack, config, provider, deadline=None):
+def _review_batch(model, pack, config, provider, deadline=None, *, formal=False):
     system, data, by_location, refs, by_id = pack
     anchors = by_id if config.anchored_evidence else by_location
     return _request(model, system, data, config, provider,
-                    lambda content: _result(content, anchors, refs, config, model.id),
+                    lambda content: _result(content, anchors, refs, config, model.id, formal=formal),
                     _finding_schema(config, anchors) if model.json_schema else None, deadline)
 
 
@@ -446,7 +470,8 @@ def _confirmation(content, candidates, *, anchored=False):
         item = candidates[identifier]
         if not anchored and (not isinstance(row.get("quote"), str) or row["quote"].strip() != item["evidence"]):
             raise ModelError("Ungrounded verification evidence")
-        confirmed[identifier] = item
+        confirmed[identifier] = {**item, "replacement_approved": row.get("approve_replacement") is True
+                                 and "replacement" in item}
     declined = len(candidates) - len(confirmed)
     return list(confirmed.values()), Counter({"unconfirmed_by_verifier": declined} if declined else {}), 0
 
@@ -454,13 +479,22 @@ def _confirmation(content, candidates, *, anchored=False):
 def _verify_batch(model, pack, issues, config, provider, deadline=None):
     system, data, *_ = pack
     candidates = {x["id"]: x for x in issues}
-    prompt, schema = _VERIFY_SYSTEM, _CONFIRM_SCHEMA
+    prompt = _VERIFY_SYSTEM
+    fields, example = {"id": _STRING}, {"id": "exact candidate id"}
     if config.anchored_evidence:
         prompt = prompt.replace("[path, side, line, kind, text]", "[path, side, line, kind, text, anchor_id]")
-        prompt = prompt.replace('{"confirmed":[{"id":"exact candidate id",\n"quote":"exact candidate evidence from the changed line"}]}',
-                                '{"confirmed":[{"id":"exact candidate id"}]}')
-        schema = _object_schema({"confirmed": _list_schema(_object_schema(
-            {"id": {"type": "string", "enum": list(candidates)}}))})
+        fields["id"] = {"type": "string", "enum": list(candidates)}
+    else:
+        fields["quote"] = _STRING
+        example["quote"] = "exact candidate evidence from the changed line"
+    if config.github_suggestions:
+        fields["approve_replacement"] = {"type": "boolean"}
+        example["approve_replacement"] = False
+        prompt += ("Assess the proposed replacement separately. Set approve_replacement to true only if the "
+                   "exact single line safely fixes the issue without other edits or side effects. Otherwise "
+                   "set it to false, including when absent. You can still confirm the defect.\n")
+    schema = _object_schema({"confirmed": _list_schema(_object_schema(fields))})
+    prompt += "Return only " + json.dumps({"confirmed": [example]})
     prompt += _POLICY + system.rsplit(_POLICY, 1)[1]
     payload = json.dumps({"input": json.loads(data), "candidates": issues}, ensure_ascii=False,
                          separators=(",", ":"))
@@ -485,6 +519,9 @@ def _verification(pool, model, packs, issues, config, provider, deadline=None):
     rows = list(completed.values())
     _, stats = _aggregate(model, rows)
     ids = sorted({x["id"] for row in rows for x in row[0]})
+    if config.github_suggestions:
+        stats["approved_replacement_ids"] = sorted({x["id"] for row in rows for x in row[0]
+                                                     if x["replacement_approved"]})
     return ({**stats, "reviewer": model.id, "checked": checked, "confirmed": len(ids),
              "confirmed_ids": ids, "withheld": withheld}, completed)
 
@@ -553,7 +590,8 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             # Interleave reviewers so a large review cannot monopolize the queue.
             for pack in packs:
                 for model in models:
-                    jobs[model.id].append(pool.submit(_review_batch, model, pack, config, provider, deadline))
+                    jobs[model.id].append(pool.submit(_review_batch, model, pack, config, provider, deadline,
+                                                      formal=formal))
             # Start verification as soon as the primary finishes, while shadow reviews can still run.
             completed = {}
             for model in sorted(models, key=lambda m: m.id != config.primary):
@@ -565,6 +603,9 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
                 verifier = next(m for m in config.models if m.id == config.verify_with)
                 verification, verifier_rows = _verification(
                     pool, verifier, packs, issues, config, provider, deadline)
+                if formal:
+                    verification["escalated_ids"] = [x["id"] for x in issues if x["confidence"] < config.min_confidence]
+                    verification["unresolved_ids"] = unresolved_serious(issues, verification)
                 for index, row in verifier_rows.items():
                     context_trace[index]["verifier"] = {"model": verifier.id, "status": _request_status(row)}
             # Keep the original model order in the report, independent of scheduling.
