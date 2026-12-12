@@ -57,8 +57,8 @@ class ClineTests(unittest.TestCase):
         action = Path(__file__).resolve().parents[1].joinpath("action.yml").read_text()
         self.assertIn("cline-api-key:", action)
         self.assertIn("CLINE_API_KEY: '${{ inputs.cline-api-key }}'", action)
-        cli = Path(__file__).resolve().parents[1].joinpath("codemurphy", "cli.py").read_text()
-        self.assertIn('"CLINE_API_KEY"', cli)
+        from codemurphy.config import BASE_CONFIG_KEY_ENVS
+        self.assertIn("CLINE_API_KEY", BASE_CONFIG_KEY_ENVS)
 
 
 if __name__ == "__main__":

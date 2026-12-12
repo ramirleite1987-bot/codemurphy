@@ -23,4 +23,4 @@ codemurphy = "codemurphy.cli:main"
 include = ["codemurphy*"]
 
 [tool.setuptools.package-data]
-codemurphy = ["socket_client.mjs"]
+codemurphy = ["socket_client.mjs", "panel_web/*"]

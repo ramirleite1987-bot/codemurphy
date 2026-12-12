@@ -10,7 +10,7 @@ import time
 
 from . import __version__
 from .benchmark import BenchmarkError, evaluate, load_suite, read_json
-from .config import ConfigError, SEVERITIES, SHA, load_config
+from .config import BASE_CONFIG_KEY_ENVS, ConfigError, SEVERITIES, SHA, load_config
 from .context import local_refs
 from .dependencies import DependencyError, add_command as add_dependency_command
 from .diff import from_unified
@@ -23,6 +23,7 @@ from .render import markdown, plain
 from .review import publication_findings, run_review
 from . import telemetry
 from .posthog_dashboard import add_command as add_posthog_command
+from .panel import add_command as add_panel_command
 
 _CONFIG_LIMIT = 128_000
 
@@ -150,9 +151,7 @@ def _github(args):
                 raise
             raw = b"{}"
         config = load_config(raw.decode("utf-8"))
-        allowed_keys = {None, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                        "OPENROUTER_API_KEY", "CLINE_API_KEY", "CODEMURPHY_MODEL_API_KEY"}
-        if not args.static_only and any(model.api_key_env not in allowed_keys for model in config.models):
+        if not args.static_only and any(model.api_key_env not in BASE_CONFIG_KEY_ENVS for model in config.models):
             raise ConfigError("Base-branch config must use a supported model credential environment variable")
     else:
         config = load_config()
@@ -308,6 +307,7 @@ def build_parser():
 
     add_dependency_command(sub)
     add_posthog_command(sub)
+    add_panel_command(sub)
 
     bench = sub.add_parser("benchmark", help="Score model and imported findings on a labeled suite")
     bench.add_argument("suite")

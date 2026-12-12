@@ -1,0 +1,410 @@
+"""Private web panel: review metrics from PostHog and model settings changed through pull requests.
+
+`codemurphy panel --config panel.json` serves a small page on the loopback address. It is made
+to sit behind a private network (for example `tailscale serve`), never on the public internet.
+
+* Metrics come from PostHog (HogQL queries with a personal API key), read on the server.
+* The model settings of each allowed repository are read from its default branch. A change is
+  validated with the same rules the GitHub Action applies to a base-branch config and then
+  proposed as a pull request on `.codemurphy.json`; it only takes effect once it is merged.
+* Credentials are read from systemd credentials or the environment and never reach the page.
+"""
+import base64
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from urllib.parse import parse_qs, quote, urlsplit
+
+from . import __version__
+from .config import BASE_CONFIG_KEY_ENVS, REPO, ConfigError, load_config, repo_name, safe_path
+from .http import RequestError, json_request
+from .redact import redact
+
+WEB_DIR = Path(__file__).with_name("panel_web")
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/app.css": ("app.css", "text/css; charset=utf-8")}
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                               "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+    "Cache-Control": "no-store",
+}
+CSRF_HEADER = "X-CodeMurphy-Panel"
+BRANCH_PREFIX = "codemurphy-panel/"
+MAX_BODY = 200_000
+GITHUB_API = "https://api.github.com"
+
+
+class PanelError(Exception):
+    def __init__(self, message, status=HTTPStatus.BAD_REQUEST):
+        super().__init__(message)
+        self.status = status
+
+
+# --- Settings -----------------------------------------------------------------------------------
+
+def _secret(name, env):
+    """systemd LoadCredential first, then the environment."""
+    folder = os.getenv("CREDENTIALS_DIRECTORY")
+    if folder:
+        path = Path(folder) / name
+        if path.is_file():
+            return path.read_text(encoding="utf-8").strip() or None
+    return (os.getenv(env) or "").strip() or None
+
+
+def load_settings(raw):
+    data = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(data, dict):
+        raise ConfigError("Panel settings must be a JSON object")
+    unknown = data.keys() - {"listen", "port", "allowed_hosts", "repos", "config_path", "posthog", "dashboard_url"}
+    if unknown:
+        raise ConfigError(f"Unknown panel settings: {', '.join(sorted(unknown))}")
+    repos = data.get("repos", [])
+    if (not isinstance(repos, list) or not repos or len(repos) > 50 or
+            not all(repo_name(r) for r in repos) or len(set(repos)) != len(repos)):
+        raise ConfigError("repos must list 1 to 50 distinct owner/name repositories")
+    config_path = data.get("config_path", ".codemurphy.json")
+    if not safe_path(config_path):
+        raise ConfigError("config_path must be a safe repository-relative path")
+    port = data.get("port", 8787)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ConfigError("port must be an integer from 1 to 65535")
+    listen = data.get("listen", "127.0.0.1")
+    try:
+        if not ipaddress.ip_address(listen).is_loopback:
+            raise ConfigError("The panel listens on a loopback address only; publish it with tailscale serve")
+    except ValueError:
+        raise ConfigError("listen must be an IP address") from None
+    hosts = data.get("allowed_hosts", [])
+    if not isinstance(hosts, list) or not all(isinstance(h, str) and re.fullmatch(r"[A-Za-z0-9.-]{1,253}", h)
+                                              for h in hosts):
+        raise ConfigError("allowed_hosts must list host names")
+    posthog = data.get("posthog")
+    if posthog is not None:
+        if not isinstance(posthog, dict) or posthog.keys() - {"host", "project_id"}:
+            raise ConfigError("posthog needs host and project_id")
+        host = posthog.get("host", "https://us.posthog.com")
+        parts = urlsplit(host) if isinstance(host, str) else None
+        if (not parts or parts.scheme != "https" or not parts.hostname or parts.username or parts.password
+                or parts.query or parts.fragment or parts.path not in ("", "/")):
+            raise ConfigError("posthog.host must be an https origin")
+        if type(posthog.get("project_id")) is not int or posthog["project_id"] <= 0:
+            raise ConfigError("posthog.project_id must be the numeric project ID")
+        posthog = {"host": host.rstrip("/"), "project_id": posthog["project_id"]}
+    dashboard = data.get("dashboard_url")
+    if dashboard is not None and (not isinstance(dashboard, str) or urlsplit(dashboard).scheme != "https"):
+        raise ConfigError("dashboard_url must be an https URL")
+    return {"listen": listen, "port": port, "allowed_hosts": hosts, "repos": repos,
+            "config_path": config_path, "posthog": posthog, "dashboard_url": dashboard}
+
+
+# --- Model settings -----------------------------------------------------------------------------
+
+def validate_config(value):
+    """The rules of a base-branch config in the Action, plus a stable JSON rendering."""
+    if not isinstance(value, dict):
+        raise PanelError("The configuration must be a JSON object")
+    try:
+        config = load_config(value)
+    except ConfigError as exc:
+        raise PanelError(str(exc)) from None
+    if not config.models:
+        raise PanelError("Configure at least one model")
+    if any(m.api_key_env not in BASE_CONFIG_KEY_ENVS for m in config.models):
+        raise PanelError("Each model must use a credential variable the Action exposes: " +
+                         ", ".join(sorted(k for k in BASE_CONFIG_KEY_ENVS if k)))
+    return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+
+
+class GitHubClient:
+    def __init__(self, token, request=None):
+        self.token = token
+        self.request = request or json_request
+
+    def call(self, path, method="GET", body=None):
+        if not self.token:
+            raise PanelError("The panel has no GitHub token", HTTPStatus.SERVICE_UNAVAILABLE)
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+                   "Authorization": f"Bearer {self.token}", "User-Agent": "codemurphy-panel"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        try:
+            return self.request(GITHUB_API + path, method=method, headers=headers, body=body, timeout=20,
+                                limit=4_000_000)
+        except RequestError as exc:
+            if exc.status == 404:
+                raise PanelError("Not found on GitHub (check the token's repository access)",
+                                 HTTPStatus.NOT_FOUND) from None
+            raise PanelError(f"GitHub {exc}", HTTPStatus.BAD_GATEWAY) from None
+
+
+def _contents_path(repo, path):
+    return f"/repos/{repo}/contents/{quote(path)}"
+
+
+def read_repo(github, repo, path):
+    meta = github.call(f"/repos/{repo}")
+    branch = meta["default_branch"]
+    try:
+        doc = github.call(f"{_contents_path(repo, path)}?ref={quote(branch)}")
+    except PanelError as exc:
+        if exc.status != HTTPStatus.NOT_FOUND:
+            raise
+        config, sha, error = None, None, None
+    else:
+        sha = doc.get("sha")
+        raw = base64.b64decode(doc.get("content") or "").decode("utf-8")
+        try:
+            config = json.loads(raw)
+            error = None
+        except ValueError:
+            config, error = None, "The current file is not valid JSON"
+    pulls = github.call(f"/repos/{repo}/pulls?state=open&per_page=100")
+    pending = [{"number": p["number"], "title": p["title"], "url": p["html_url"]}
+               for p in pulls if str((p.get("head") or {}).get("ref", "")).startswith(BRANCH_PREFIX)]
+    return {"repo": repo, "branch": branch, "path": path, "config": config, "sha": sha, "error": error,
+            "pending": pending}
+
+
+def propose_change(github, repo, path, config, summary="", now=None):
+    content = validate_config(config)
+    current = read_repo(github, repo, path)
+    if current["config"] == config:
+        raise PanelError("Nothing changed")
+    base = current["branch"]
+    head = github.call(f"/repos/{repo}/git/ref/heads/{quote(base)}")["object"]["sha"]
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d-%H%M%S")
+    branch = f"{BRANCH_PREFIX}{stamp}"
+    github.call(f"/repos/{repo}/git/refs", "POST", {"ref": f"refs/heads/{branch}", "sha": head})
+    summary = " ".join(str(summary or "").split())[:200]
+    title = f"chore(codemurphy): {summary}" if summary else "chore(codemurphy): update review models"
+    body = {"message": title, "branch": branch,
+            "content": base64.b64encode(content.encode("utf-8")).decode("ascii")}
+    if current["sha"]:
+        body["sha"] = current["sha"]
+    github.call(_contents_path(repo, path), "PUT", body)
+    pull = github.call(f"/repos/{repo}/pulls", "POST", {
+        "title": title, "head": branch, "base": base,
+        "body": "Change proposed from the CodeMurphy panel. The Action reads the configuration from the base "
+                f"branch, so it takes effect once this pull request is merged.\n\nFile: `{path}`"})
+    return {"number": pull["number"], "url": pull["html_url"], "branch": branch}
+
+
+# --- Metrics ------------------------------------------------------------------------------------
+
+def metric_queries(days, repo=None):
+    if type(days) is not int or not 1 <= days <= 90:
+        raise PanelError("days must be from 1 to 90")
+    if repo is not None and not REPO.fullmatch(repo):
+        raise PanelError("Invalid repository")
+    where = f"timestamp > now() - INTERVAL {days} DAY"
+    if repo:
+        where += f" AND properties.repo = '{repo}'"
+    review = f"event = 'codemurphy review' AND {where}"
+    model = f"event = 'codemurphy model run' AND {where}"
+    return {
+        "summary": f"""SELECT count() AS runs,
+            round(quantile(0.5)(toFloat(properties.duration_ms)) / 1000, 1) AS p50_seconds,
+            round(quantile(0.9)(toFloat(properties.duration_ms)) / 1000, 1) AS p90_seconds,
+            round(sum(toFloat(properties.estimated_usd)), 4) AS usd,
+            sum(toFloat(properties.input_tokens)) + sum(toFloat(properties.output_tokens)) AS tokens,
+            sum(toFloat(properties.findings_total)) AS findings,
+            round(100 * countIf(properties.outcome = 'incomplete') / greatest(count(), 1), 1) AS incomplete_pct
+            FROM events WHERE {review}""",
+        "daily": f"""SELECT toDate(timestamp) AS day, count() AS runs,
+            round(avg(toFloat(properties.duration_ms)) / 1000, 1) AS avg_seconds,
+            round(sum(toFloat(properties.estimated_usd)), 4) AS usd
+            FROM events WHERE {review} GROUP BY day ORDER BY day""",
+        "models": f"""SELECT properties.model AS model, properties.role AS role, count() AS runs,
+            round(100 * sum(toFloat(properties.failed_requests)) / greatest(sum(toFloat(properties.requests)), 1), 1)
+                AS failure_pct,
+            round(quantile(0.5)(toFloat(properties.wall_ms)) / 1000, 1) AS p50_seconds,
+            round(quantile(0.9)(toFloat(properties.wall_ms)) / 1000, 1) AS p90_seconds,
+            sum(toFloat(properties.input_tokens)) AS input_tokens, sum(toFloat(properties.output_tokens)) AS output_tokens,
+            round(sum(toFloat(properties.estimated_usd)), 4) AS usd, sum(toFloat(properties.findings)) AS findings
+            FROM events WHERE {model} GROUP BY model, role ORDER BY usd DESC LIMIT 50""",
+        "recent": f"""SELECT timestamp, properties.repo AS repo, properties.pr AS pr,
+            properties.primary_model AS model, properties.incremental_mode AS incremental,
+            round(toFloat(properties.duration_ms) / 1000, 1) AS seconds, properties.batches AS batches,
+            properties.estimated_usd AS usd, properties.findings_total AS findings, properties.outcome AS outcome
+            FROM events WHERE {review} ORDER BY timestamp DESC LIMIT 50""",
+    }
+
+
+def read_metrics(posthog, token, days, repo=None, request=None):
+    if not posthog or not token:
+        return {"configured": False}
+    request = request or json_request
+    url = f"{posthog['host']}/api/projects/{posthog['project_id']}/query/"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+               "User-Agent": "codemurphy-panel"}
+    result = {"configured": True, "days": days, "repo": repo}
+    for name, sql in metric_queries(days, repo).items():
+        try:
+            reply = request(url, method="POST", headers=headers, body={"query": {"kind": "HogQLQuery", "query": sql}},
+                            timeout=30, limit=4_000_000)
+        except RequestError as exc:
+            raise PanelError(f"PostHog {exc}", HTTPStatus.BAD_GATEWAY) from None
+        result[name] = {"columns": reply.get("columns") or [], "rows": reply.get("results") or []}
+    return result
+
+
+# --- HTTP ---------------------------------------------------------------------------------------
+
+class Panel:
+    def __init__(self, settings, github=None, posthog_token=None, metrics_request=None):
+        self.settings = settings
+        self.github = github or GitHubClient(_secret("github-token", "CODEMURPHY_PANEL_GITHUB_TOKEN"))
+        self.posthog_token = posthog_token if posthog_token is not None else _secret(
+            "posthog-key", "POSTHOG_PERSONAL_API_KEY")
+        self.metrics_request = metrics_request
+
+    def allowed_host(self, header):
+        if not header:
+            return False
+        host = header.rsplit(":", 1)[0] if not header.startswith("[") else header.split("]")[0][1:]
+        host = host.rstrip(".").lower()
+        try:
+            ipaddress.ip_address(host)
+            return True  # Addresses cannot be rebound; tailnet and loopback IPs reach the panel directly.
+        except ValueError:
+            pass
+        # Exact names only: a DNS rebinding page brings a name of its own.
+        return host in {h.lower().rstrip(".") for h in self.settings["allowed_hosts"]} | {"localhost"}
+
+    def repo(self, value):
+        if value not in self.settings["repos"]:
+            raise PanelError("Repository not allowed in this panel", HTTPStatus.FORBIDDEN)
+        return value
+
+    def get(self, path, query):
+        if path == "/api/state":
+            return {"version": __version__, "repos": self.settings["repos"],
+                    "config_path": self.settings["config_path"], "dashboard_url": self.settings["dashboard_url"],
+                    "metrics": bool(self.settings["posthog"] and self.posthog_token),
+                    "github": bool(self.github.token)}
+        if path == "/api/config":
+            return read_repo(self.github, self.repo((query.get("repo") or [""])[0]), self.settings["config_path"])
+        if path == "/api/metrics":
+            try:
+                days = int((query.get("days") or ["30"])[0])
+            except ValueError:
+                raise PanelError("days must be a number") from None
+            repo = (query.get("repo") or [""])[0] or None
+            if repo:
+                self.repo(repo)
+            return read_metrics(self.settings["posthog"], self.posthog_token, days, repo, self.metrics_request)
+        raise PanelError("Not found", HTTPStatus.NOT_FOUND)
+
+    def post(self, path, body):
+        if path == "/api/validate":
+            validate_config(body.get("config"))
+            return {"ok": True}
+        if path == "/api/propose":
+            return propose_change(self.github, self.repo(body.get("repo")), self.settings["config_path"],
+                                  body.get("config"), body.get("summary", ""))
+        raise PanelError("Not found", HTTPStatus.NOT_FOUND)
+
+
+def make_handler(panel, log=True):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "codemurphy-panel"
+        sys_version = ""
+
+        def log_message(self, fmt, *args):
+            if log:
+                sys.stderr.write("panel: " + redact(fmt % args) + "\n")
+
+        def send(self, status, payload, content_type="application/json; charset=utf-8"):
+            data = payload if isinstance(payload, bytes) else (
+                json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            for key, value in SECURITY_HEADERS.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def guard(self):
+            if not panel.allowed_host(self.headers.get("Host")):
+                raise PanelError("Unknown host", HTTPStatus.MISDIRECTED_REQUEST)
+
+        def dispatch(self, method):
+            try:
+                self.guard()
+                url = urlsplit(self.path)
+                if method == "GET":
+                    if url.path in STATIC:
+                        name, kind = STATIC[url.path]
+                        return self.send(HTTPStatus.OK, (WEB_DIR / name).read_bytes(), kind)
+                    if not url.path.startswith("/api/"):
+                        raise PanelError("Not found", HTTPStatus.NOT_FOUND)
+                    return self.send(HTTPStatus.OK, panel.get(url.path, parse_qs(url.query)))
+                # Cross-site pages cannot send a custom header without a CORS preflight, which is refused.
+                if self.headers.get(CSRF_HEADER) != "1" or not (self.headers.get("Content-Type") or "").startswith(
+                        "application/json"):
+                    raise PanelError("Missing panel request header", HTTPStatus.FORBIDDEN)
+                origin = self.headers.get("Origin")
+                if origin and not panel.allowed_host(urlsplit(origin).netloc):
+                    raise PanelError("Cross-origin request refused", HTTPStatus.FORBIDDEN)
+                size = int(self.headers.get("Content-Length") or 0)
+                if not 0 < size <= MAX_BODY:
+                    raise PanelError("Request body too large or empty", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                try:
+                    body = json.loads(self.rfile.read(size))
+                except ValueError:
+                    raise PanelError("Invalid JSON body") from None
+                if not isinstance(body, dict):
+                    raise PanelError("The body must be a JSON object")
+                return self.send(HTTPStatus.OK, panel.post(url.path, body))
+            except PanelError as exc:
+                return self.send(exc.status, {"error": redact(str(exc))})
+            except (KeyError, TypeError, ValueError, OSError):
+                return self.send(HTTPStatus.BAD_GATEWAY, {"error": "Unexpected answer from an upstream service"})
+
+        def do_GET(self):
+            self.dispatch("GET")
+
+        def do_POST(self):
+            self.dispatch("POST")
+
+        def do_PUT(self):
+            self.send(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "Method not allowed"})
+
+        do_DELETE = do_PATCH = do_OPTIONS = do_PUT
+
+    return Handler
+
+
+def serve(settings, panel=None):
+    panel = panel or Panel(settings)
+    server = ThreadingHTTPServer((settings["listen"], settings["port"]), make_handler(panel))
+    print(f"CodeMurphy panel on http://{settings['listen']}:{settings['port']}/", file=sys.stderr, flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+
+
+def _command(args):
+    settings = load_settings(Path(args.config).read_text(encoding="utf-8"))
+    if args.port:
+        settings["port"] = args.port
+    serve(settings)
+    return 0
+
+
+def add_command(sub):
+    parser = sub.add_parser("panel", help="Serve the private panel: metrics and model settings by pull request")
+    parser.add_argument("--config", required=True, help="Panel settings JSON (repos, PostHog project, hosts)")
+    parser.add_argument("--port", type=int, help="Override the port of the settings")
+    parser.set_defaults(handler=_command)
