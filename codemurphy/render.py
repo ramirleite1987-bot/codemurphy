@@ -15,14 +15,21 @@ def plain(value):
     return re.sub(r"([\\`*_\[\]{}()!|~+.-])", r"\\\1", escape(text, quote=False))
 
 
-def comment(issue, *, language="English"):
+def comment(issue, *, language="English", compact=False):
     pt = language.casefold().startswith(("pt", "portugu"))
     trigger, impact, fix, check, refs = (
         ("Gatilho", "Impacto", "Correção sugerida", "Como verificar", "Referências") if pt else
         ("Trigger", "Impact", "Suggested change", "How to verify", "References"))
     categories = f"{plain(issue['severity'])} · {plain(issue['category'])}"
     body = f"**{plain(issue['title'])}** ({categories})"
-    if issue.get("trigger"):
+    if compact and issue.get("trigger"):
+        body += f"\n\n{plain(issue['trigger'])} {plain(issue['impact'])}"
+        body += f"\n\n**{fix}** · {plain(issue['suggestion'])}"
+        body += f"\n\n**{check}** · {plain(issue['verification'])}"
+        if issue.get("before_behavior"):
+            label = "Antes da mudança" if pt else "Before the change"
+            body += f"\n\n<details><summary>{label}</summary>\n\n{plain(issue['before_behavior'])}\n\n</details>"
+    elif issue.get("trigger"):
         fields = [(trigger, "trigger"), (impact, "impact"), (fix, "suggestion"), (check, "verification")]
         if issue.get("before_behavior"):
             fields.insert(1, ("Antes da mudança" if pt else "Before the change", "before_behavior"))
@@ -34,6 +41,24 @@ def comment(issue, *, language="English"):
                    for c in issue["citations"]]
         body += f"\n\n**{refs}:** " + ", ".join(entries)
     return body
+
+
+def verdict_summary(report, findings, posted):
+    """Keep model diagnostics in the run summary, separate from the PR decision."""
+    pt = report.get("language", "").casefold().startswith(("pt", "portugu"))
+    if pt:
+        decision = "Alterações solicitadas" if findings else "Aprovado"
+        detail = (f"Mostrei {posted} de {findings} achados nas linhas alteradas." if findings
+                  else "Nenhum achado atingiu os critérios de bloqueio do projeto.")
+    else:
+        decision = "Changes requested" if findings else "Approved"
+        detail = (f"Showing {posted} of {findings} findings inline." if findings
+                  else "No findings met this project's blocking criteria.")
+    lines = [f"### CodeMurphy · {decision}", "", detail]
+    if report.get("warnings"):
+        lines.append("Confira os avisos de contexto no resumo da execução." if pt
+                     else "See the run summary for context warnings.")
+    return "\n".join(lines) + "\n"
 
 
 def markdown(report, *, summary=False, issues=None):
@@ -92,6 +117,8 @@ def markdown(report, *, summary=False, issues=None):
         if rejected or filtered:
             lines.append(f"\nBefore verification: {rejected} rejected for invalid evidence or format, "
                          f"{filtered} filtered by policy.")
+    if report.get("verification_skipped") == "no_matching_paths":
+        lines.append("\nSecond review skipped because no changed path matched `review.verify_paths`.")
     if verification := report.get("verification"):
         reviewer = plain(verification['reviewer'])
         if not verification["requests"]:

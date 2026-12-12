@@ -45,8 +45,21 @@ async function api(path, body) {
 const fmt = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
 const usd = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
 
-function number(value) {
-  return value === null || value === undefined || value === "" ? "—" : fmt.format(Number(value));
+function number(value, suffix = "") {
+  return value === null || value === undefined || value === "" ? "—" : fmt.format(Number(value)) + suffix;
+}
+
+const publication = new Map([
+  ["APPROVE", "Aprovado"], ["REQUEST_CHANGES", "Alterações solicitadas"],
+  ["posted", "Publicada"], ["already-posted", "Já publicada"], ["withheld", "Suspensa"],
+  ["skipped", "Ignorada"], ["failed", "Falhou"], ["none", "Sem publicação"],
+]);
+
+function cellText(column, value) {
+  if (value == null) return "—";
+  if (column === "publication") return publication.get(value) || value;
+  if (column === "timestamp") return String(value).replace("T", " ");
+  return String(value).slice(0, 40);
 }
 
 function table(result, labels = {}) {
@@ -55,7 +68,7 @@ function table(result, labels = {}) {
   return el("div", { class: "scroll" }, el("table", {},
     el("thead", {}, el("tr", {}, result.columns.map((c, i) => el("th", { class: numeric[i] ? "num" : "" }, labels[c] || c)))),
     el("tbody", {}, result.rows.map((row) => el("tr", {}, row.map((cell, i) => el("td", { class: numeric[i] ? "num" : "" },
-      numeric[i] ? number(cell) : (cell === null ? "—" : String(cell).replace("T", " ").slice(0, 40)))))))));
+      numeric[i] ? number(cell) : cellText(result.columns[i], cell))))))));
 }
 
 function chart(result) {
@@ -94,30 +107,44 @@ function chart(result) {
   box.append(svg);
 }
 
+let metricsRequest = 0;
 async function loadMetrics() {
   if (!state.info.metrics) {
     status("m-status", "PostHog não configurado no painel: defina posthog.project_id e a credencial posthog-key.", "error");
     return;
   }
   status("m-status", "Carregando…");
+  const request = ++metricsRequest;
+  for (const id of ["kpis", "daily-chart", "models-table", "recent-table"]) $(id).replaceChildren();
   const params = new URLSearchParams({ days: $("m-days").value });
   if ($("m-repo").value) params.set("repo", $("m-repo").value);
   try {
     const data = await api("/api/metrics?" + params);
+    if (request !== metricsRequest) return;
     const [s] = data.summary.rows;
     const col = (name) => (s ? s[data.summary.columns.indexOf(name)] : null);
-    $("kpis").replaceChildren(...[
-      ["Revisões", number(col("runs"))], ["Duração p50", `${number(col("p50_seconds"))} s`],
-      ["Duração p90", `${number(col("p90_seconds"))} s`], ["Custo estimado", usd.format(col("usd") || 0)],
-      ["Tokens", number(col("tokens"))], ["Achados", number(col("findings"))],
-      ["Incompletas", `${number(col("incomplete_pct"))} %`],
-    ].map(([label, value]) => el("div", { class: "kpi" }, el("b", {}, value), el("span", {}, label))));
+    const confirmed = col("checked") > 0 && col("confirmed") != null
+      ? `${number(col("confirmed"))} / ${number(col("checked"))}` : "—";
+    const cards = col("runs") > 0 ? [
+      ["Revisões", number(col("runs"))], ["Incompletas", number(col("incomplete_pct"), "%")],
+      ["Linhas preparadas", number(col("prepared_pct"), "%")], ["Achados", number(col("findings"))],
+      ["Confirmados / verificados", confirmed],
+      ["Duração p50", number(col("p50_seconds"), " s")], ["Duração p90", number(col("p90_seconds"), " s")],
+      ["Duração p95", number(col("p95_seconds"), " s")], ["Tokens", number(col("tokens"))],
+      ["Custo estimado", col("usd") == null ? "—" : usd.format(col("usd"))],
+    ] : [];
+    $("kpis").replaceChildren(...cards.map(([label, value]) =>
+      el("div", { class: "kpi" }, el("b", {}, value), el("span", {}, label))));
     chart(data.daily);
-    $("models-table").replaceChildren(table(data.models, { failure_pct: "falhas %", p50_seconds: "p50 s",
-      p90_seconds: "p90 s", input_tokens: "tokens entrada", output_tokens: "tokens saída", usd: "USD" }));
-    $("recent-table").replaceChildren(table(data.recent, { seconds: "s", usd: "USD" }));
+    $("models-table").replaceChildren(table(data.models, { model: "Modelo", role: "Função", runs: "Execuções",
+      failure_pct: "Falhas %", p50_seconds: "p50 s", p90_seconds: "p90 s", p95_seconds: "p95 s",
+      input_tokens: "Tokens entrada", output_tokens: "Tokens saída", usd: "USD", findings: "Achados" }));
+    $("recent-table").replaceChildren(table(data.recent, { timestamp: "Data", repo: "Repositório", pr: "PR",
+      publication: "Publicação", model: "Modelo", incremental: "Incremental", seconds: "s", batches: "Lotes",
+      usd: "USD", findings: "Achados", outcome: "Resultado" }));
     status("m-status", `Atualizado às ${new Date().toLocaleTimeString("pt-BR")}.`);
   } catch (error) {
+    if (request !== metricsRequest) return;
     status("m-status", error.message, "error");
   }
 }

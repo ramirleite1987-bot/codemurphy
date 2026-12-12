@@ -82,3 +82,30 @@ Sem candidatos/achados suficientes para calcular uma taxa, o resultado é
 na execução; use um único modelo por rodada para estimar tempo isolado.
 Preços, configuração, modelos e versões podem variar: salve as entradas e
 o JSON das rodadas que pretende comparar.
+
+## Comparar relatórios offline
+
+Com os comentários publicados de cada ferramenta já convertidos para o formato
+acima, rode a comparação sem chamar modelos.
+
+```sh
+codemurphy benchmark suite.json --static-only \
+  --baseline CodeMurphy=codemurphy.json --baseline CodeRabbit=coderabbit.json \
+  --baseline Copilot=copilot.json
+```
+
+Nesse comando, `static` é só a checagem determinística. Para executar os modelos
+do CodeMurphy, substitua `--static-only` por `--config .codemurphy.json`, remova
+o baseline do próprio CodeMurphy e compare a linha **published-primary**.
+
+`Completed` usa a suíte inteira. As demais colunas usam os casos concluídos
+por todos. `TP/FP/FN` conta acertos, falsos positivos e defeitos perdidos.
+`Clean flagged` conta casos limpos com algum alerta sobre o total de casos
+limpos. Dois alertas no mesmo caso limpo somam dois falsos positivos e um
+caso sinalizado. O recall ponderado mostra o peso detectado sobre o esperado.
+
+O Markdown só mostra o p95 quando todos os casos comuns têm tempo registrado.
+Os parênteses indicam quantos foram medidos. Compare tempos com os mesmos
+marcos de início e fim. A linha **published-primary** mede as fases do modelo
+principal e do verificador, sem a entrega ao GitHub. Se a interseção estiver
+vazia, só aparecem as contagens de conclusão.

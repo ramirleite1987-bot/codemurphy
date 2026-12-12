@@ -5,10 +5,10 @@ branding:
   color: purple
 inputs:
   github-token:
-    description: Token with contents read and pull requests read (write for publication).
+    description: Token with contents read and pull requests read. For formal publication use an App installation token with pull requests write.
     default: '${{ github.token }}'
   publisher-login:
-    description: Login for a custom GitHub App token; user tokens are identified by GitHub.
+    description: Actual publisher login for deduplication. Only the token determines the GitHub author.
     default: ''
   openai-api-key:
     description: OpenAI credential exposed as OPENAI_API_KEY.
@@ -102,20 +102,22 @@ runs:
         CODEMURPHY_POSTHOG_HOST: '${{ inputs.posthog-host }}'
         CM_PR: '${{ github.event.pull_request.number }}'
         CM_HEAD: '${{ github.event.pull_request.head.sha }}'
+        CM_BASE: '${{ github.event.pull_request.base.sha }}'
         CM_TRUSTED_BASE: '${{ inputs.trusted-base }}'
         CM_CONFIG: '${{ inputs.config-path }}'
         CM_MODE: '${{ inputs.mode }}'
         CM_STATIC: '${{ inputs.static-only }}'
         CM_PUBLISH: '${{ inputs.publish }}'
         CM_REVIEW_MODE: '${{ inputs.review-mode }}'
-        CM_PUBLISHER: "${{ inputs.publisher-login || (inputs.github-token == github.token && 'github-actions[bot]') || '' }}"
+        CM_DEFAULT_TOKEN: '${{ inputs.github-token == github.token }}'
+        CM_PUBLISHER: '${{ inputs.publisher-login }}'
         CM_SCOPE: '${{ inputs.publish-scope }}'
         CM_ALLOW_FORKS: '${{ inputs.allow-forks }}'
         CM_FAIL_ON: '${{ inputs.fail-on }}'
         CM_INCREMENTAL: '${{ inputs.incremental }}'
         CM_PYTHON: '${{ steps.python.outputs.bin }}'
       run: |
-        if [[ "$GITHUB_EVENT_NAME" != pull_request_target || -z "$CM_PR" || -z "$CM_HEAD" ]]; then
+        if [[ "$GITHUB_EVENT_NAME" != pull_request_target || -z "$CM_PR" || -z "$CM_HEAD" || -z "$CM_BASE" ]]; then
           echo "CodeMurphy requires a pull_request_target workflow on a trusted base branch." >&2
           exit 2
         fi
@@ -125,9 +127,22 @@ runs:
             exit 2
           fi
         done
+        if [[ "$CM_PUBLISH" == true ]]; then
+          if [[ -z "$CODEMURPHY_GITHUB_TOKEN" ]]; then
+            echo "::error::Missing publication token. No review was submitted."
+            exit 2
+          fi
+          if [[ "$CM_DEFAULT_TOKEN" == true ]]; then
+            if [[ "$CM_REVIEW_MODE" == approve-reject || ( -n "$CM_PUBLISHER" && "$CM_PUBLISHER" != 'github-actions[bot]' ) ]]; then
+              echo "::error::Supply the GitHub App installation token. The workflow token publishes as github-actions[bot]."
+              exit 2
+            fi
+            CM_PUBLISHER='github-actions[bot]'
+          fi
+        fi
         folder="$(mktemp -d "$RUNNER_TEMP/codemurphy.XXXXXXXX")"
         report="$folder/review.json"
-        args=(github "--repo=$GITHUB_REPOSITORY" "--pr=$CM_PR" "--expected-head=$CM_HEAD"
+        args=(github "--repo=$GITHUB_REPOSITORY" "--pr=$CM_PR" "--expected-head=$CM_HEAD" "--expected-base=$CM_BASE"
               --use-base-config "--trusted-base=$CM_TRUSTED_BASE" "--config-path=$CM_CONFIG" "--mode=$CM_MODE"
               "--publish-scope=$CM_SCOPE" "--review-mode=$CM_REVIEW_MODE" --format=json
               "--output=$report" "--summary=$GITHUB_STEP_SUMMARY")

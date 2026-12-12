@@ -6,22 +6,38 @@ on:
 concurrency:
   group: codemurphy-${{ github.event.pull_request.number }}
   cancel-in-progress: true
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 jobs:
   review:
-    if: ${{ !github.event.pull_request.draft }}
+    if: >-
+      vars.CODEMURPHY_APP_CLIENT_ID != '' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      # Use a verified full commit SHA in production.
-      - uses: ramirleite1987-bot/codemurphy@v0.3.4
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
+          client-id: ${{ vars.CODEMURPHY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CODEMURPHY_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+      - name: Verify CodeMurphy identity
+        if: steps.app.outputs.app-slug != 'codemurphy' || steps.app.outputs.token == ''
+        run: |
+          echo "::error::Expected an installation token for codemurphy[bot]."
+          exit 1
+      - uses: ramirleite1987-bot/codemurphy@68a9ec6ada1dbcd718fc196739d7d4f216a9d4d3 # v0.6.1
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          publisher-login: ${{ steps.app.outputs.app-slug }}[bot]
           trusted-base: main
           mode: primary
           publish: 'true'
+          review-mode: approve-reject
+          publish-scope: primary
+          incremental: 'false'
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          # Optional: run metrics only (no code) to PostHog. See docs/telemetry.md.
           # posthog-api-key: ${{ secrets.POSTHOG_PROJECT_KEY }}

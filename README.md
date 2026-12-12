@@ -16,6 +16,9 @@ acham problemas reais nos seus PRs, quanto custam e quanto demoram.
   ou de outro revisor. A suíte incluída é sintética: ainda não há evidência
   de que o CodeMurphy supera uma ferramenta comercial em PRs reais.
 
+Veja a [avaliação de qualidade e tempo de revisão](docs/review-quality.md)
+e o [perfil para revisar este repositório](examples/self-review.json).
+
 ## Começar
 
 Python 3.11+ e Git. O programa não tem dependências Python em tempo de execução.
@@ -146,23 +149,22 @@ segunda opinião independente sem confundi-la com a etapa de confirmação.
 
 ## GitHub Actions
 
-1. Coloque `.codemurphy.json` na branch de base confiável.
-2. Copie [o workflow de exemplo](examples/github-review.yml) para
-   `.github/workflows/codemurphy.yml` e fixe a Action pelo SHA da versão.
-3. Cadastre as chaves de cada modelo em **Settings → Secrets and variables →
-   Actions**. Para um provedor compatível, a Action expõe
-   `compatible-api-key` como `CODEMURPHY_MODEL_API_KEY`.
+O [workflow deste repositório](.github/workflows/codemurphy.yml) usa um
+GitHub App para publicar como **`codemurphy[bot]`**. Ele envia uma aprovação
+ou solicita alterações na PR. Os apontamentos de linha aparecem na mesma
+revisão. O veredito exige cobertura integral e confirmação dos candidatos
+do modelo principal. Uma falha suspende a publicação.
 
-O workflow usa `pull_request_target` para ler a configuração confiável e
-comentar com o token do GitHub. A Action lê o diff pela API e não faz checkout
-do PR. Mantenha o job isolado: não adicione passos que executem arquivos do
-PR nesse workflow. Forks são ignorados por padrão. Para testar sem chaves,
-configure `static-only: 'true'`. Para observar a qualidade antes de comentar,
-use `mode: compare` e `publish: 'false'`, com permissão de PR somente leitura.
-Para comparar em paralelo sem adicionar ruído aos PRs, use `mode: compare`
-com `publish-scope: primary`. O resumo mostra falhas e métricas de todos
-os modelos; só os achados do principal e da análise determinística são
-publicados. `publish-scope: combined` é opt-in.
+Siga o [guia de ativação do GitHub App](docs/github-app.md) para instalar
+o App, configurar as credenciais no GitHub e habilitar o workflow.
+O [exemplo para outros projetos](examples/github-review.yml) usa a
+configuração `.codemurphy.json` da branch base confiável.
+
+O workflow usa `pull_request_target` e lê o diff pela API. Mantenha o job
+isolado e execute apenas código da base confiável. Rascunhos e forks ficam
+de fora. Para medir a qualidade em observação, use `publish: 'false'` e
+`mode: compare` com permissão de leitura. O modo `static-only` serve para
+testar sem chaves de modelos e não produz vereditos.
 
 Os comentários são limitados e verificados contra a revisão atual do PR.
 A publicação é suspensa se o diff ou o revisor selecionado ficou incompleto.
@@ -192,7 +194,7 @@ Para usar OpenRouter, veja [o perfil de exemplo](examples/openrouter.json)
 e [o guia de hospedagem e credenciais](docs/hosting.md). O workflow piloto
 é opt-in e começa em modo de observação.
 
-A cada novo push, a Action revisa só os arquivos do PR alterados desde a
+No modo `comment` com publicação e sem `fail-on`, a Action revisa só os arquivos do PR alterados desde a
 última revisão do CodeMurphy e não repete comentários já publicados. Use
 `incremental: 'false'` para revisar o PR inteiro sempre. Veja [modos de
 revisão](docs/review-modes.md).
@@ -221,7 +223,7 @@ Para menos ruído, suba `min_severity` para `high` e reduza `max_comments`.
 A Action usa o `python3` do runner quando ele é 3.11 ou mais novo, sem
 baixar Python; use `system-python: 'false'` para sempre usar setup-python.
 
-O modo padrão é `comment`. Para aprovar ou solicitar mudanças de acordo com
+A Action avulsa mantém `comment` como padrão e o workflow do CodeMurphy escolhe `approve-reject`. Para aprovar ou solicitar mudanças de acordo com
 uma revisão completa e verificada, selecione `approve-reject`. Os dois modos
 exigem publicação explícita. Veja [modos de revisão](docs/review-modes.md).
 
@@ -275,12 +277,19 @@ achados como `useful`, `false-positive`, `duplicate` ou `uncertain`:
 codemurphy feedback --db history.sqlite3 --run ID_DA_EXECUCAO \
   --finding ID_DO_ACHADO --verdict useful
 codemurphy metrics --db history.sqlite3 --repo owner/repo
+codemurphy calibrate --db history.sqlite3 --repo owner/repo --config .codemurphy.json
 ```
 
-O SQLite guarda telemetria, IDs e avaliações; não guarda diffs, prompts ou
-o texto dos achados. A taxa de utilidade usa somente os achados avaliados
+O SQLite guarda telemetria, IDs, confiança, severidade e avaliações. Diffs,
+prompts e texto dos achados ficam fora do banco. A taxa de utilidade usa somente os achados avaliados
 com veredito conclusivo. Use o benchmark para medir problemas que nenhum
 modelo encontrou.
+
+Para receber uma proposta de ajuste de `review.min_confidence`, grave
+revisões em modo `primary` e avalie os achados. O comando `calibrate`
+simula o filtro localmente para aquele repositório e configuração. A proposta
+precisa de [validação em PRs independentes](docs/review-quality.md#calibração-por-feedback)
+antes de ser aplicada.
 
 ## Desenvolvimento
 

@@ -10,8 +10,8 @@ import re
 import time
 from uuid import uuid4
 
-from .config import RUBRIC, SEVERITIES
-from .context import select_refs
+from .config import RUBRIC, SEVERITIES, match_path
+from .context import ReferenceIndex
 from .diff import make_batches, scan_coverage, scan_lines
 from .providers import ModelError, call
 from .redact import redact
@@ -156,8 +156,10 @@ def reviewer_metadata(config):
 
 def config_fingerprint(config):
     data = asdict(config)
-    for field in ("models", "files", "linked", "excerpts"):
-        del data[field]
+    # Keep reviews using different context policies separate in the feedback history.
+    for field in ("files", "linked", "excerpts", "verify_paths"):
+        if not data[field]:
+            del data[field]
     if not config.anchored_evidence:
         del data["anchored_evidence"]
     # When and whether a PR is reviewed does not change what a review is.
@@ -166,17 +168,23 @@ def config_fingerprint(config):
     if not config.deadline:
         del data["deadline"]
     data["models"] = reviewer_metadata(config)
+    # Identical model aliases can refer to different gateways. Only hash the URLs.
+    if config.models:
+        data["endpoints"] = {model.id: model.base_url for model in config.models}
     data["instructions"] = redact(data["instructions"])
     data["rules"] = [(patterns, redact(text)) for patterns, text in data["rules"]]
     return _hash(data)
 
 
-def _system(config, rules):
+def _system(config, rules, refs):
     rubric = {c: RUBRIC[c] for c in config.categories}
     policy = {"language": config.language, "rubric": rubric,
               "instructions": redact(config.instructions),
               "path_instructions": [{"paths": patterns, "instructions": redact(text)}
                                     for _, patterns, text, _ in rules]}
+    if any(ref.applies_to for ref in refs):
+        policy["context_scope"] = ("Use or cite a reference with applies_to only when the finding's "
+                                   "diff path matches at least one of those patterns.")
     system, example = (_ANCHORED_SYSTEM, _ANCHORED_EXAMPLE) if config.anchored_evidence else (_SYSTEM, _EXAMPLE)
     return (system + json.dumps({"findings": [example]}, ensure_ascii=True) +
             _POLICY + json.dumps(policy, ensure_ascii=True))
@@ -248,6 +256,8 @@ def _validate(item, anchors, refs, config, source):
         lines = ref.text.split("\n") if ref else []
         if not 0 <= pos < len(lines) or not lines[pos].strip():
             raise FindingError("unknown_context_line")
+        if ref.applies_to and not any(match_path(anchor.path, pattern) for pattern in ref.applies_to):
+            raise FindingError("context_scope_mismatch")
         if not config.anchored_evidence and _text(cite, "quote", 4000) != lines[pos].strip():
             raise FindingError("context_quote_mismatch")
         citations.append({"id": ref.id, "repo": ref.repo, "commit": ref.commit,
@@ -484,7 +494,7 @@ def _request_status(row):
 
 
 def run_review(config, files, refs=(), *, mode="primary", static_only=False, provider=call,
-               source=None, pr_text=None, warnings=()):
+               source=None, pr_text=None, warnings=(), formal=False):
     started = time.perf_counter()
     deadline = started + config.deadline if config.deadline else None
     batches, coverage = make_batches(files, config)
@@ -492,6 +502,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
         # The model budgets do not limit a deterministic scan: report what the scan covered.
         coverage = scan_coverage(files, config)
     used_refs = set()
+    context_index = None
     packs = []
     context_trace = []
     models = [] if static_only else [m for m in config.models if mode == "compare" or m.id == config.primary]
@@ -501,10 +512,12 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
         anchors = {(x.path, x.side, x.number): x for x in batch if x.changed and x.text.strip()}
         if config.anchored_evidence and not anchors:
             continue
-        relevant = select_refs(refs, batch, config.max_context_chars, numbered=config.anchored_evidence)
+        if context_index is None:
+            context_index = ReferenceIndex(refs, config.max_context_chars, numbered=config.anchored_evidence)
+        relevant = context_index.select(batch)
         used_refs.update(x.id for x in relevant)
         paths = sorted({line.path for line in batch})
-        rules = config.matched_rules(paths)
+        rules = config.matched_rules(line.path for line in anchors.values())
         rows = [line.row() for line in batch]
         by_id = {}
         if config.anchored_evidence:
@@ -515,7 +528,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
         data = {"diff": rows, "context": [x.payload(numbered=config.anchored_evidence) for x in relevant]}
         if config.include_pr_text and pr_text:
             data["pr"] = redact(pr_text)[:3000]
-        packs.append((_system(config, rules), json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+        packs.append((_system(config, rules, relevant), json.dumps(data, ensure_ascii=False, separators=(",", ":")),
                       anchors, {x.id: x for x in relevant}, by_id))
         context_trace.append({
             "batch": batch_number, "diff_paths": paths,
@@ -530,6 +543,10 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
     results = {"static": _static(scan_lines(files, config), config)}
     stats = {}
     verification = None
+    # A single match covers the entire review, including findings in dependent files.
+    skip_verification = bool(models and config.verify_paths and not formal) and not any(
+        match_path(path, pattern) for file in files for path in (file.path, file.previous_path)
+        if path for pattern in config.verify_paths)
     if models:
         with ThreadPoolExecutor(max_workers=config.max_parallel) as pool:
             jobs = {model.id: [] for model in models}
@@ -537,19 +554,25 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             for pack in packs:
                 for model in models:
                     jobs[model.id].append(pool.submit(_review_batch, model, pack, config, provider, deadline))
-            per_model = {m.id: [job.result() for job in jobs[m.id]] for m in models}
-            for model in models:
-                results[model.id], stats[model.id] = _aggregate(model, per_model[model.id])
-                for item, row in zip(context_trace, per_model[model.id], strict=True):
-                    item["reviewers"][model.id] = _request_status(row)
-            if config.verify_with:
+            # Start verification as soon as the primary finishes, while shadow reviews can still run.
+            completed = {}
+            for model in sorted(models, key=lambda m: m.id != config.primary):
+                rows = [job.result() for job in jobs[model.id]]
+                issues, metrics = _aggregate(model, rows)
+                completed[model.id] = issues, metrics, rows
+                if model.id != config.primary or not config.verify_with or skip_verification:
+                    continue
                 verifier = next(m for m in config.models if m.id == config.verify_with)
-                # Shadow models cannot change the primary's verification budget or verdict.
                 verification, verifier_rows = _verification(
-                    pool, verifier, packs, results[config.primary], config, provider, deadline)
+                    pool, verifier, packs, issues, config, provider, deadline)
                 for index, row in verifier_rows.items():
                     context_trace[index]["verifier"] = {"model": verifier.id, "status": _request_status(row)}
-    proposed = (results["static"] + results[config.primary] if verification is not None else
+            # Keep the original model order in the report, independent of scheduling.
+            for model in models:
+                results[model.id], stats[model.id], rows = completed[model.id]
+                for item, row in zip(context_trace, rows, strict=True):
+                    item["reviewers"][model.id] = _request_status(row)
+    proposed = (results["static"] + results[config.primary] if config.verify_with and models else
                 [item for issues in results.values() for item in issues])
     findings = merge_findings(_confirmed(proposed, verification))
     prompt_version = PROMPT_VERSION if config.anchored_evidence else LEGACY_PROMPT_VERSION
@@ -559,6 +582,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
                 [prompt_version, [(x[0], x[1]) for x in packs], [line.row() for b in batches for line in b]]),
             "coverage": coverage, "models": stats, "candidates": results, "findings": findings,
             "verification": verification, "language": config.language,
+            **({"verification_skipped": "no_matching_paths"} if skip_verification else {}),
             "private_context": any(r.private for r in refs),
             "context_available": len(refs), "context_used": len(used_refs), "warnings": list(warnings),
             "context_trace": context_trace,

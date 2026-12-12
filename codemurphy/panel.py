@@ -210,28 +210,38 @@ def metric_queries(days, repo=None):
         where += f" AND properties.repo = '{repo}'"
     review = f"event = 'codemurphy review' AND {where}"
     model = f"event = 'codemurphy model run' AND {where}"
+    # A failed verifier can report checked candidates without any verdict.
+    verified = ("toFloat(properties.failed_requests) = 0 AND toFloat(properties.verification_checked) > 0 "
+                "AND properties.verification_confirmed IS NOT NULL")
     return {
         "summary": f"""SELECT count() AS runs,
             round(quantile(0.5)(toFloat(properties.duration_ms)) / 1000, 1) AS p50_seconds,
             round(quantile(0.9)(toFloat(properties.duration_ms)) / 1000, 1) AS p90_seconds,
+            round(quantile(0.95)(toFloat(properties.duration_ms)) / 1000, 1) AS p95_seconds,
             round(sum(toFloat(properties.estimated_usd)), 4) AS usd,
             sum(toFloat(properties.input_tokens)) + sum(toFloat(properties.output_tokens)) AS tokens,
             sum(toFloat(properties.findings_total)) AS findings,
-            round(100 * countIf(properties.outcome = 'incomplete') / greatest(count(), 1), 1) AS incomplete_pct
+            round(100 * countIf(properties.outcome = 'incomplete') / nullIf(count(), 0), 1) AS incomplete_pct,
+            round(100 * sum(toFloat(properties.reviewed_lines)) /
+                nullIf(sum(toFloat(properties.eligible_lines)), 0), 1) AS prepared_pct,
+            sumIf(toFloat(properties.verification_checked), {verified}) AS checked,
+            sumIf(toFloat(properties.verification_confirmed), {verified}) AS confirmed
             FROM events WHERE {review}""",
         "daily": f"""SELECT toDate(timestamp) AS day, count() AS runs,
             round(avg(toFloat(properties.duration_ms)) / 1000, 1) AS avg_seconds,
             round(sum(toFloat(properties.estimated_usd)), 4) AS usd
             FROM events WHERE {review} GROUP BY day ORDER BY day""",
         "models": f"""SELECT properties.model AS model, properties.role AS role, count() AS runs,
-            round(100 * sum(toFloat(properties.failed_requests)) / greatest(sum(toFloat(properties.requests)), 1), 1)
+            round(100 * sum(toFloat(properties.failed_requests)) / nullIf(sum(toFloat(properties.requests)), 0), 1)
                 AS failure_pct,
             round(quantile(0.5)(toFloat(properties.wall_ms)) / 1000, 1) AS p50_seconds,
             round(quantile(0.9)(toFloat(properties.wall_ms)) / 1000, 1) AS p90_seconds,
+            round(quantile(0.95)(toFloat(properties.wall_ms)) / 1000, 1) AS p95_seconds,
             sum(toFloat(properties.input_tokens)) AS input_tokens, sum(toFloat(properties.output_tokens)) AS output_tokens,
             round(sum(toFloat(properties.estimated_usd)), 4) AS usd, sum(toFloat(properties.findings)) AS findings
             FROM events WHERE {model} GROUP BY model, role ORDER BY usd DESC LIMIT 50""",
         "recent": f"""SELECT timestamp, properties.repo AS repo, properties.pr AS pr,
+            coalesce(properties.review_verdict, properties.publication) AS publication,
             properties.primary_model AS model, properties.incremental_mode AS incremental,
             round(toFloat(properties.duration_ms) / 1000, 1) AS seconds, properties.batches AS batches,
             properties.estimated_usd AS usd, properties.findings_total AS findings, properties.outcome AS outcome

@@ -2,8 +2,8 @@
 
 `codemurphy panel --config panel.json` serve um painel privado com duas abas:
 
-- **Métricas**: revisões, duração p50/p90, custo, tokens, achados, taxa de
-  incompletas, gráfico por dia, tabela por modelo e últimas execuções. Os
+- **Métricas**: revisões, duração p50/p90/p95, custo, tokens, cobertura,
+  achados, confirmações, taxa de incompletas e publicações recentes. Os
   números vêm do PostHog (telemetria opt-in, veja [telemetria](telemetry.md)).
 - **Modelos**: edita o `.codemurphy.json` de cada repositório permitido
   (modelos, provedor, raciocínio, tokens, preços, modelo principal,
@@ -16,6 +16,23 @@ O painel escuta só em loopback e foi feito para ficar atrás de uma rede
 privada (no vps-infra: `tailscale serve`, só na tailnet). Ele recusa nomes de
 host fora de `allowed_hosts` (DNS rebinding), exige um cabeçalho próprio em
 todo POST (CSRF) e não aceita repositórios fora da lista.
+
+## Como interpretar as métricas
+
+Escolha o repositório e o período para acompanhar o mesmo projeto ao longo do tempo.
+
+- **Duração p95** indica o tempo em que cerca de 95% das revisões terminaram.
+  No resumo, o relógio cobre a execução do comando. Na tabela por modelo,
+  mede o intervalo entre o início da primeira chamada e o fim da última.
+- **Linhas preparadas** divide o total de linhas alteradas preparadas pelo
+  total de linhas elegíveis. Uma falha no provedor pode deixar a revisão
+  incompleta mesmo quando todas as linhas foram preparadas.
+- **Confirmados / verificados** conta quantos achados o segundo modelo
+  confirmou entre os candidatos avaliados em execuções sem falhas de chamada.
+  O traço indica ausência de verificações válidas. Use o feedback humano
+  e [casos rotulados](benchmark.md) para medir a utilidade e a precisão.
+- **Publicação** mostra o veredito quando a telemetria registrou uma aprovação
+  ou um pedido de alterações. As demais linhas mostram o estado da publicação.
 
 ## Configuração
 

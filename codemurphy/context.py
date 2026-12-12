@@ -26,6 +26,8 @@ class Reference:
 
     def payload(self, *, numbered=False):
         origin = {"id": self.id, "repo": self.repo, "commit": self.commit, "path": self.path}
+        if self.applies_to:
+            origin["applies_to"] = [redact(pattern) for pattern in self.applies_to]
         if numbered:
             return {**origin, "lines": list(enumerate(self.text.split("\n"), self.start_line))}
         return {**origin, "start_line": self.start_line, "text": self.text}
@@ -42,25 +44,27 @@ def reference(identifier, repo, commit, path, blob, private=False, limit=MAX_CON
 
 
 def project_excerpts(config, repo, base, read_blob):
-    refs, warnings, blobs = [], [], {}
+    # Load and scrub one source at a time, preserving configured IDs and result order.
+    refs, warnings, by_path = {}, {}, {}
     for i, excerpt in enumerate(config.excerpts, 1):
-        path = excerpt.path
-        if path not in blobs:
-            blobs[path] = read_blob(path)
-        raw = blobs[path]
+        by_path.setdefault(excerpt.path, []).append((i, excerpt))
+    for path, entries in by_path.items():
+        raw = read_blob(path)
         if raw is None:
-            warnings.append(f"Project excerpt file unavailable at the base commit: {redact(path)} (excerpt {i})")
+            for i, _ in entries:
+                warnings[i] = f"Project excerpt file unavailable at the base commit: {redact(path)} (excerpt {i})"
             continue
-        ref = reference(f"project:excerpt:{i:02d}", repo, base, path, raw, limit=MAX_EXCERPT_SOURCE_BYTES)
+        ref = reference("project", repo, base, path, raw, limit=MAX_EXCERPT_SOURCE_BYTES)
         lines = ref.text.split("\n")
-        hits = [j for j, line in enumerate(lines) if excerpt.anchor in line]
-        if len(hits) != 1:
-            warnings.append(f"Project excerpt anchor missing or ambiguous: {ref.path} (excerpt {i})")
-            continue
-        start = hits[0]
-        refs.append(replace(ref, start_line=start + 1, text="\n".join(lines[start:start + excerpt.lines]),
-                            applies_to=excerpt.applies_to))
-    return refs, warnings
+        for i, excerpt in entries:
+            hits = (j for j, line in enumerate(lines) if excerpt.anchor in line)
+            start = next(hits, None)
+            if start is None or next(hits, None) is not None:
+                warnings[i] = f"Project excerpt anchor missing or ambiguous: {ref.path} (excerpt {i})"
+                continue
+            refs[i] = replace(ref, id=f"project:excerpt:{i:02d}", start_line=start + 1,
+                              text="\n".join(lines[start:start + excerpt.lines]), applies_to=excerpt.applies_to)
+    return [refs[i] for i in sorted(refs)], [warnings[i] for i in sorted(warnings)]
 
 
 def local_refs(config, root, base, remote=None):
@@ -100,29 +104,65 @@ def _terms(text):
         "self", "this", "the", "for", "and", "from", "with", "not", "class", "import"}
 
 
+def _windows(ref):
+    if ref.applies_to:
+        yield ref
+        return
+    lines = ref.text.split("\n")
+    for start in range(0, len(lines), 32):
+        yield replace(ref, start_line=ref.start_line + start, text="\n".join(lines[start:start + 40]))
+
+
+class ReferenceIndex:
+    """Reuse window costs and terms within one review. Rank each batch independently."""
+
+    def __init__(self, refs, budget, *, numbered=False):
+        self.budget = budget
+        self.numbered = numbered
+        self._windows = []
+        self._costs = {}
+        if not budget:
+            return
+        for ref in refs:
+            path_terms = _terms(ref.path) if not ref.applies_to else None
+            for window in _windows(ref):
+                if len(window.text) > budget:
+                    continue
+                terms = _terms(window.text) if not ref.applies_to else None
+                self._windows.append((window, path_terms, terms))
+
+    def select(self, batch):
+        if not self._windows:
+            return ()
+        terms = _terms(" ".join(f"{line.path} {line.text}" for line in batch if line.changed))
+        # A batch boundary can leave only unchanged context from another file.
+        paths = {line.path for line in batch if line.changed and line.text.strip()}
+        candidates = []
+        for ref, path_terms, text_terms in self._windows:
+            if ref.applies_to:
+                if not any(match_path(path, pattern) for path in paths for pattern in ref.applies_to):
+                    continue
+                score = 0
+            else:
+                score = 3 * len(terms & path_terms) + len(terms & text_terms)
+            key = (not ref.applies_to, -score, ref.id, ref.start_line)
+            candidates.append((key, ref))
+        picked, used, remaining = [], set(), self.budget
+        for _, ref in sorted(candidates, key=lambda x: x[0]):
+            if ref.id in used or len(ref.text) > remaining:
+                continue
+            # Avoid serializing the other windows of an already selected source.
+            if ref not in self._costs:
+                self._costs[ref] = len(json.dumps(ref.payload(numbered=self.numbered), ensure_ascii=False,
+                                                  separators=(",", ":"))) + 1
+            cost = self._costs[ref]
+            if cost > remaining:
+                continue
+            picked.append(ref)
+            used.add(ref.id)
+            remaining -= cost
+        return tuple(picked)
+
+
 def select_refs(refs, batch, budget, *, numbered=False):
-    terms = _terms(" ".join(f"{line.path} {line.text}" for line in batch if line.changed))
-    candidates = []
-    paths = {line.path for line in batch}
-    for ref in refs:
-        if ref.applies_to:
-            if any(match_path(path, pattern) for path in paths for pattern in ref.applies_to):
-                candidates.append((1, 0, ref.id, 0, ref))
-            continue
-        # Preserve source line numbers while allowing a focused excerpt from long contracts.
-        lines = ref.text.split("\n")
-        for start in range(0, len(lines), 32):
-            snippet = "\n".join(lines[start:start+40])
-            score = 3 * len(terms & _terms(ref.path)) + len(terms & _terms(snippet))
-            candidates.append((0, score, ref.id, start, replace(ref, start_line=ref.start_line + start, text=snippet)))
-    picked, used = [], set()
-    for _, _, _, _, ref in sorted(candidates, key=lambda x: (-x[0], -x[1], x[2], x[3])):
-        if ref.id in used:
-            continue
-        cost = len(json.dumps(ref.payload(numbered=numbered), ensure_ascii=False, separators=(",", ":"))) + 1
-        if cost > budget:
-            continue
-        picked.append(ref)
-        used.add(ref.id)
-        budget -= cost
-    return tuple(picked)
+    return ReferenceIndex(refs, budget, numbered=numbered).select(batch)

@@ -17,7 +17,7 @@ from .diff import from_unified
 from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, Skipped, already_reviewed, changed_since,
                      github_refs, last_reviewed_head, publish, review_publisher, reviews_since, scope_to, snapshot)
 from .gitlocal import GitError, blob_at, root_of, snapshot as git_snapshot
-from .history import VERDICTS, feedback, metrics, record
+from .history import VERDICTS, calibrate, feedback, metrics, record
 from .redact import redact
 from .render import markdown, plain
 from .review import publication_findings, run_review
@@ -179,7 +179,7 @@ def _github(args):
         api, GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or token), pr, config)
     if args.publish and any(r.private for r in refs):
         raise GitHubError("Private linked context requires report-only mode")
-    report = run_review(config, review_files, refs, mode=args.mode, static_only=static_only, pr_text=pr.text,
+    report = run_review(config, review_files, refs, mode=args.mode, static_only=static_only, formal=formal, pr_text=pr.text,
                         source={"kind": "github", "repo": pr.repo, "pr": pr.number,
                                 "base": pr.base, "head": pr.head}, warnings=warnings)
     report["review_mode"] = args.review_mode
@@ -217,20 +217,42 @@ def _github(args):
 def _bench_markdown(result):
     def pct(number):
         return "—" if number is None else f"{number:.1%}"
+
+    def usd(number):
+        return "—" if number is None else f"{number:.6f}"
+
+    shared = result["common_cases"]
+    total = result["case_count"]
+    # Every reviewer is scored against the same labels, including the static check.
+    cases = result["candidates"]["static"]["cases"]
+    clean = sum(cases[key]["expected_weight"] == 0 for key in shared)
     lines = [f"## Benchmark: {plain(result['suite'])}", "",
-             f"Common completed cases: {len(result['common_cases'])}/{result['case_count']}.",
-             f"Suite SHA-256: `{result['suite_sha256']}`", "",
-             "| Reviewer | Completed | Precision | Recall | Weighted recall | Billed USD | Est. USD | p95 review |",
-             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+             f"Common completed cases: {len(shared)}/{total}.",
+             f"Suite SHA-256: `{result['suite_sha256']}`", ""]
+    if not shared:
+        lines.extend(["No common completed cases. Only completion counts are comparable.", "",
+                      "| Reviewer | Completed |", "| --- | ---: |"])
+    else:
+        lines.extend(["| Reviewer | Completed | TP/FP/FN | Clean flagged | Precision | Recall | "
+                      "Weighted recall | Billed USD | Est. USD | p95 (timed) |",
+                      "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
     for label, candidate in result["candidates"].items():
-        common = candidate["common"] or {}
-        cost, latency = common.get("cost_usd"), common.get("p95_latency_ms")
-        billed = common.get("billed_usd")
-        lines.append(f"| {plain(label)} | {candidate['completed_cases']} | {pct(common.get('precision'))} | "
-                     f"{pct(common.get('recall'))} | {pct(common.get('weighted_recall'))} | "
-                     f"{'—' if billed is None else f'{billed:.6f}'} | "
-                     f"{'—' if cost is None else f'{cost:.6f}'} | "
-                     f"{'—' if latency is None else f'{latency:.0f} ms'} |")
+        name = "**published-primary**" if result["models"] and label == "published-primary" else plain(label)
+        row = f"| {name} | {candidate['completed_cases']}/{total} |"
+        if not shared:
+            lines.append(row)
+            continue
+        common = candidate["common"]
+        flagged = f"{common['clean_cases_with_findings']}/{clean}" if clean else "—"
+        weighted = pct(common["weighted_recall"])
+        if common["expected_weight"]:
+            weighted += f" ({common['matched_weight']}/{common['expected_weight']})"
+        timed = common["measured_latency_cases"]
+        latency = f"{common['p95_latency_ms']:.0f} ms" if timed == len(shared) else "—"
+        lines.append(f"{row} {common['tp']}/{common['fp']}/{common['fn']} | {flagged} | "
+                     f"{pct(common['precision'])} | {pct(common['recall'])} | {weighted} | "
+                     f"{usd(common['billed_usd'])} | {usd(common['cost_usd'])} | "
+                     f"{latency} ({timed}/{len(shared)}) |")
     return "\n".join(lines) + "\n"
 
 
@@ -251,6 +273,12 @@ def _bench(args):
     result = evaluate(suite, config, static_only=args.static_only, baselines=baselines)
     _write(_json(result) if args.format == "json" else _bench_markdown(result), args.output)
     return 0 if len(result["common_cases"]) == result["case_count"] else 2
+
+
+def _calibrate(args):
+    config = load_config(read_json(args.config, _CONFIG_LIMIT))
+    _write(_json(calibrate(args.db, args.repo, config)))
+    return 0
 
 
 def _review_args(parser):
@@ -333,6 +361,11 @@ def build_parser():
     history.add_argument("--db", required=True)
     history.add_argument("--repo", help="Filter by the repository shown in the review report")
     history.set_defaults(handler=lambda a: _write(_json(metrics(a.db, a.repo))) or 0)
+    calibration = sub.add_parser("calibrate", help="Suggest a confidence threshold from project feedback offline")
+    calibration.add_argument("--db", required=True)
+    calibration.add_argument("--repo", required=True, help="Exact repository name from the review report")
+    calibration.add_argument("--config", required=True, help="Review configuration to evaluate without modifying it")
+    calibration.set_defaults(handler=_calibrate)
     return parser
 
 

@@ -8,7 +8,7 @@ from .config import SHA, repo_name, safe_path, sensitive_path
 from .context import MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, project_excerpts, reference
 from .diff import parse_patch
 from .http import RequestError, json_request
-from .render import comment, markdown
+from .render import comment, markdown, verdict_summary
 from .review import publication_findings
 
 REVIEW_MODES = ("comment", "approve-reject")
@@ -499,13 +499,14 @@ def publish(api, pull, report, config, *, publisher=None, scope="primary", revie
             return "skipped because every finding was already posted"
     known = {(x.path, x.side, x.number) for file in pull.files for x in file.lines if x.changed}
     comments = [{"path": i["path"], "line": i["line"], "side": i["side"],
-                 "body": comment(i, language=config.language) +
+                 "body": comment(i, language=config.language, compact=formal) +
                  f"\n\n<!-- codemurphy-finding:{finding_fingerprint(i, pull.files)} -->"}
                 for i in findings[:config.max_comments] if (i["path"], i["side"], i["line"]) in known]
     if event == "REQUEST_CHANGES" and not comments:
         raise PublicationWithheld("Requesting changes requires a confirmed finding that can be posted inline")
-    body = markdown(report, summary=True, issues=findings)
-    if len(findings) > len(comments):
+    body = (verdict_summary(report, len(findings), len(comments)) if formal else
+            markdown(report, summary=True, issues=findings))
+    if not formal and len(findings) > len(comments):
         body += f"\nPosted {len(comments)} of {len(findings)} findings inline (comment cap or unavailable anchor).\n"
     if repeated:
         body += f"\nOmitted {repeated} finding(s) already posted in an earlier review.\n"
