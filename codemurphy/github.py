@@ -5,11 +5,11 @@ import hashlib
 import re
 
 from .config import SHA, repo_name, safe_path, sensitive_path
-from .context import MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, project_excerpts, reference
+from .context import MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, project_excerpts, python_refs, reference
 from .diff import parse_patch
 from .http import RequestError, json_request
-from .render import comment, markdown, verdict_summary
-from .review import publication_findings
+from .render import comment, markdown, safe_replacement, verdict_summary
+from .review import publication_findings, unresolved_serious
 
 REVIEW_MODES = ("comment", "approve-reject")
 _REVIEW_STATES = {"COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}
@@ -257,7 +257,7 @@ def snapshot(api, repo, number, *, expected_head=None, expected_base=None, trust
         raise GitHubError("Invalid GitHub PR metadata or file response") from None
 
 
-def github_refs(api, context_api, pull, config):
+def github_refs(api, context_api, pull, config, *, files=None):
     refs, warnings = [], []
     for i, path in enumerate(config.files, 1):
         try:
@@ -282,6 +282,18 @@ def github_refs(api, context_api, pull, config):
     excerpts, excerpt_warnings = project_excerpts(config, pull.repo, pull.base, read_blob)
     refs.extend(excerpts)
     warnings.extend(excerpt_warnings)
+    # Unlike policy excerpts, a Python definition must line up with the old side of the diff.
+    diff_base = getattr(pull, "diff_base", None) or pull.base
+    def read_python(path, limit):
+        try:
+            return api.blob(pull.repo, diff_base, path, limit=limit)
+        except GitHubError as exc:
+            if exc.status not in (404, 413):
+                raise
+            return None
+    sources, source_warnings = python_refs(config, pull.repo, diff_base, read_python, files)
+    refs.extend(sources)
+    warnings.extend(source_warnings)
     for linked in config.linked:
         if linked.local:
             raise GitHubError("Local linked repositories are unavailable in GitHub reviews")
@@ -463,6 +475,8 @@ def _require_formal_review(pull, report, config, scope):
         raise PublicationWithheld("A model review request failed")
     if primary["rejected"]:
         raise PublicationWithheld("Some primary findings were rejected because their evidence could not be validated")
+    if primary["filtered"] and "escalated_ids" not in verification:
+        raise PublicationWithheld("Filtered findings require a formal review before a verdict")
     if verification["failed_requests"]:
         raise PublicationWithheld("A verification request failed")
     if verification["withheld"]:
@@ -484,6 +498,8 @@ def publish(api, pull, report, config, *, publisher=None, scope="primary", revie
         raise GitHubError("An incomplete second review cannot be published")
     findings = publication_findings(report, scope)
     event = ("REQUEST_CHANGES" if findings else "APPROVE") if formal else "COMMENT"
+    if event == "APPROVE" and unresolved_serious(report["candidates"][config.primary], report["verification"]):
+        raise PublicationWithheld("Unconfirmed serious findings require manual review before approval")
     disposition = f" ({event})" if formal else ""
     _verify(api, pull)
     publisher = review_publisher(api, publisher)
@@ -497,11 +513,21 @@ def publish(api, pull, report, config, *, publisher=None, scope="primary", revie
         repeated, findings = len(findings) - len(fresh), fresh
         if skip_empty and not findings:
             return "skipped because every finding was already posted"
-    known = {(x.path, x.side, x.number) for file in pull.files for x in file.lines if x.changed}
-    comments = [{"path": i["path"], "line": i["line"], "side": i["side"],
-                 "body": comment(i, language=config.language, compact=formal) +
-                 f"\n\n<!-- codemurphy-finding:{finding_fingerprint(i, pull.files)} -->"}
-                for i in findings[:config.max_comments] if (i["path"], i["side"], i["line"]) in known]
+    known = {(x.path, x.side, x.number): x for file in pull.files for x in file.lines if x.changed}
+    approved = set((report.get("verification") or {}).get("approved_replacement_ids", ()))
+    comments, suggested = [], set()
+    for issue in findings[:config.max_comments]:
+        key = (issue["path"], issue["side"], issue["line"])
+        line = known.get(key)
+        if not line:
+            continue
+        body = comment(issue, language=config.language, compact=formal)
+        if (config.github_suggestions and key not in suggested and issue["id"] in approved
+                and safe_replacement(line, issue.get("replacement"))):
+            body += f"\n\n```suggestion\n{issue['replacement']}\n```"
+            suggested.add(key)
+        body += f"\n\n<!-- codemurphy-finding:{finding_fingerprint(issue, pull.files)} -->"
+        comments.append({"path": line.path, "line": line.number, "side": line.side, "body": body})
     if event == "REQUEST_CHANGES" and not comments:
         raise PublicationWithheld("Requesting changes requires a confirmed finding that can be posted inline")
     body = (verdict_summary(report, len(findings), len(comments)) if formal else

@@ -169,6 +169,8 @@ class Config:
     linked: tuple[Linked, ...] = ()
     excerpts: tuple[Excerpt, ...] = ()
     verify_paths: tuple[str, ...] = ()
+    github_suggestions: bool = False
+    python_files: tuple[str, ...] = ()
 
     def excluded(self, path):
         return (sensitive_path(path) or
@@ -301,8 +303,8 @@ def load_config(raw=None):
     review = obj(raw.get("review", {}), "categories include exclude include_pr_text language instructions rules min_severity "
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
                  "max_parallel timeout structured_comments anchored_evidence verify_with verify_paths deadline max_changed_lines "
-                 "skip_bots skip_label max_reviews_per_hour", "review")
-    context = obj(raw.get("context", {}), "files linked excerpts", "context")
+                 "skip_bots skip_label max_reviews_per_hour github_suggestions", "review")
+    context = obj(raw.get("context", {}), "files linked excerpts python_files", "context")
     models = tuple(_model(x) for x in array(raw.get("models", []), "models", 8))
     ids = {m.id for m in models}
     primary = raw.get("primary", models[0].id if models else None)
@@ -338,6 +340,9 @@ def load_config(raw=None):
     verify_paths = patterns(review.get("verify_paths", []))
     if verify_paths and not verifier:
         raise ConfigError("review.verify_paths requires review.verify_with")
+    suggestions = review.get("github_suggestions", False)
+    if type(suggestions) is not bool or (suggestions and not verifier):
+        raise ConfigError("review.github_suggestions must be a boolean and requires review.verify_with when enabled")
     rules = []
     for rule in array(review.get("rules", []), "rules", 10):
         obj(rule, "paths instructions", "path rule")
@@ -347,9 +352,12 @@ def load_config(raw=None):
         rules.append((paths, string(rule.get("instructions"), "rule.instructions", 1500)))
     linked = tuple(_linked(x) for x in array(context.get("linked", []), "linked repos", 8))
     files = _paths(context.get("files", []))
+    python_files = _paths(array(context.get("python_files", []), "context.python_files", 12))
+    if any(not path.endswith(".py") or "*" in path or "?" in path for path in python_files):
+        raise ConfigError("context.python_files requires literal .py paths")
     excerpts = tuple(_excerpt(x) for x in array(context.get("excerpts", []), "project excerpts", 24))
     if (len({x.id for x in linked}) != len(linked) or
-            len(files) + len(excerpts) + sum(len(x.files) for x in linked) > 48):
+            len(files) + len(excerpts) + len(python_files) + sum(len(x.files) for x in linked) > 48):
         raise ConfigError("Use unique linked IDs and at most 48 context entries")
     def bounded(key, default, low, high):
         return integer(review.get(key, default), key, low, high)
@@ -368,7 +376,7 @@ def load_config(raw=None):
                   instructions=instructions, rules=tuple(rules), min_severity=severity,
                   min_confidence=number(review.get("min_confidence", .7), "min_confidence", 0, 1),
                   max_comments=bounded("max_comments", 12, 0, 30), structured_comments=structured,
-                  anchored_evidence=anchored,
+                  anchored_evidence=anchored, github_suggestions=suggestions,
                   verify_with=verifier, verify_paths=verify_paths, chunk_chars=chunk, max_diff_chars=budget,
                   max_context_chars=bounded("max_context_chars", 8000, 0, 30000),
                   max_batches=bounded("max_batches", 12, 1, 32),
@@ -376,4 +384,4 @@ def load_config(raw=None):
                   timeout=bounded("timeout", 75, 5, 300), deadline=bounded("deadline", 0, 0, 1800),
                   max_changed_lines=bounded("max_changed_lines", 0, 0, 1_000_000), skip_bots=skip_bots,
                   skip_label=skip_label, max_reviews_per_hour=bounded("max_reviews_per_hour", 0, 0, 100),
-                  files=files, linked=linked, excerpts=excerpts)
+                  files=files, linked=linked, excerpts=excerpts, python_files=python_files)

@@ -61,6 +61,7 @@ def _review_token():
 
 def _status(report, threshold, model_ids, findings):
     if (report["coverage"]["partial"] or any(report["models"][m]["failed_requests"] for m in model_ids) or
+            (not findings and (report.get("verification") or {}).get("unresolved_ids")) or
             (report.get("verification") or {}).get("failed_requests", 0)):
         return 2
     if threshold and any(SEVERITIES.index(f["severity"]) >= SEVERITIES.index(threshold) for f in findings):
@@ -80,9 +81,10 @@ def _local(args):
     else:
         config = load_config()
     _requires_models(config, args)
+    files = from_unified(raw)
     refs, warnings = ((), ()) if args.static_only else local_refs(
-        config, root, base, remote=GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or _review_token()))
-    report = run_review(config, from_unified(raw), refs, mode=args.mode, static_only=args.static_only,
+        config, root, base, remote=GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or _review_token()), files=files)
+    report = run_review(config, files, refs, mode=args.mode, static_only=args.static_only,
                         source={"kind": "git", "repo": redact(root.name), "base": base, "head": head,
                                 "staged": args.staged}, warnings=warnings)
     _emit(report, args)
@@ -176,7 +178,7 @@ def _github(args):
     if args.publish and not static_only and config.verify_with and args.publish_scope != "primary":
         raise ConfigError("Verified publication requires --publish-scope primary; compare mode still reports shadow models")
     refs, warnings = ((), ()) if static_only else github_refs(
-        api, GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or token), pr, config)
+        api, GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or token), pr, config, files=review_files)
     if args.publish and any(r.private for r in refs):
         raise GitHubError("Private linked context requires report-only mode")
     report = run_review(config, review_files, refs, mode=args.mode, static_only=static_only, formal=formal, pr_text=pr.text,

@@ -151,14 +151,14 @@ def formal_config(verify=True, **review):
             "review": {"verify_with": "check" if verify else None, **review}}
 
 
-def review_provider(proposals=0, *, confirm=True, failure=None):
+def review_provider(proposals=0, *, confirm=True, failure=None, severity="high", confidence=.95):
     def provider(model, system, data, timeout):
         if model.id == failure:
             raise ModelError("Fixture provider failure")
         if model.id == "main":
             result = {"findings": [
                 {"path": "x.py", "line": i + 1, "side": "RIGHT", "quote": "test = True",
-                 "category": "correctness", "severity": "high", "confidence": .95,
+                 "category": "correctness", "severity": severity, "confidence": confidence,
                  "title": "This update always enables test mode",
                  "detail": "The flag enables test mode for production requests.",
                  "suggestion": "Preserve the existing environment check.", "citations": []}
@@ -235,7 +235,9 @@ class FormalReviewTests(TestCase):
             with self.subTest(proposals=proposals, confirm=confirm):
                 api = self.fixture()
                 pr = snapshot(api, REPO, 5, pinned_diff=True)
-                report = run_review(config, pr.files, provider=review_provider(proposals, confirm=confirm))
+                # A disputed medium finding can clear the PR. Serious disagreements need a human.
+                report = run_review(config, pr.files, formal=True,
+                                    provider=review_provider(proposals, confirm=confirm, severity="medium"))
                 publication = publish(api, pr, report, config, review_mode="approve-reject")
                 [review] = self.writes(api)
                 self.assertEqual(review["event"], event)
@@ -254,6 +256,65 @@ class FormalReviewTests(TestCase):
                 report = run_review(config, pr.files, provider=review_provider(), static_only=static)
                 with self.assertRaisesRegex(GitHubError, "static|verif"):
                     publish(api, pr, report, config, review_mode="approve-reject")
+                self.assertEqual(self.writes(api), [])
+
+    def test_formal_low_confidence_serious_findings_require_a_decision(self):
+        for severity in ("high", "critical", "medium"):
+            for confirm in (True, False):
+                with self.subTest(severity=severity, confirm=confirm):
+                    api = self.fixture()
+                    pr = snapshot(api, REPO, 5, pinned_diff=True)
+                    cfg = load_config(formal_config())
+
+                    provider = review_provider(1, confirm=confirm, severity=severity, confidence=.69)
+                    report = run_review(cfg, pr.files, provider=provider, formal=True)
+                    serious = severity != "medium"
+                    self.assertEqual(report["verification"]["checked"], int(serious))
+                    self.assertEqual(report["models"]["main"]["filtered"], int(not serious))
+                    if serious and not confirm:
+                        with self.assertRaisesRegex(GitHubError, "manual review"):
+                            publish(api, pr, report, cfg, review_mode="approve-reject")
+                        self.assertEqual(self.writes(api), [])
+                    else:
+                        publish(api, pr, report, cfg, review_mode="approve-reject")
+                        self.assertEqual(self.writes(api)[0]["event"], "REQUEST_CHANGES" if serious else "APPROVE")
+
+                    normal = run_review(cfg, pr.files, provider=provider)
+                    self.assertEqual(normal["verification"]["checked"], 0)
+                    self.assertEqual(normal["models"]["main"]["filtered"], 1)
+                    with self.assertRaisesRegex(GitHubError, "formal"):
+                        publish(api, pr, normal, cfg, review_mode="approve-reject")
+
+    def test_serious_disagreement_blocks_approval_at_and_above_confidence_threshold(self):
+        for confidence in (.70, .95):
+            for formal in (True, False):
+                with self.subTest(confidence=confidence, formal=formal):
+                    api = self.fixture()
+                    pr = snapshot(api, REPO, 5, pinned_diff=True)
+                    cfg = load_config(formal_config())
+                    provider = review_provider(1, confirm=False, confidence=confidence)
+                    report = run_review(cfg, pr.files, provider=provider, formal=formal)
+                    with self.assertRaisesRegex(GitHubError, "manual review"):
+                        publish(api, pr, report, cfg, review_mode="approve-reject")
+                    self.assertEqual(self.writes(api), [])
+
+    def test_disputed_critical_finding_is_visible_in_dry_run_and_never_posted(self):
+        for flags in ([], ["--publish"]):
+            with self.subTest(flags=flags):
+                api, output = self.fixture(), StringIO()
+                api.blob = lambda *args, **kwargs: json.dumps(formal_config()).encode()
+                provider = review_provider(1, confirm=False, severity="critical", confidence=.69)
+                def review(*args, **kwargs):
+                    return run_review(*args, provider=provider, **kwargs)
+                with patch.dict("os.environ", {"CODEMURPHY_GITHUB_TOKEN": "fixture"}, clear=True), \
+                     patch("codemurphy.cli.GitHub", return_value=api), \
+                     patch("codemurphy.cli.run_review", side_effect=review), redirect_stdout(output):
+                    code = main(["github", "--repo", REPO, "--pr", "5", "--use-base-config",
+                                 "--trusted-base", "main", "--review-mode", "approve-reject", *flags])
+                self.assertEqual(code, 2)
+                self.assertIn("Manual review required", output.getvalue())
+                self.assertIn("x\\.py:1", output.getvalue())
+                self.assertNotIn("No findings met", output.getvalue())
                 self.assertEqual(self.writes(api), [])
 
     def test_failed_primary_or_verification_request_withholds_the_disposition(self):

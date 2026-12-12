@@ -24,6 +24,42 @@ O modo formal compara commits imutáveis a partir do merge base, com limite
 de 300 arquivos. Rascunhos e alterações de base, origem ou head durante a
 revisão também suspendem o veredito.
 
+### Discordância em achados graves
+
+Em `approve-reject`, um achado `high` ou `critical` que atende a
+`min_severity` e tem evidência válida passa pela segunda opinião mesmo
+abaixo de `min_confidence`. A regra vale para o modelo principal. A
+revisão local e o modo `comment` mantêm o filtro de confiança.
+
+| Resultado da verificação completa | Decisão |
+| --- | --- |
+| Existe achado confirmado ou estático publicável | Solicitar alterações |
+| Nenhum achado publicável, mas há alto ou crítico sem confirmação | Suspender a aprovação e indicar a linha para revisão humana |
+| Nenhum achado publicável e nenhuma divergência grave | Aprovar |
+
+Por exemplo, um problema crítico com confiança de 0,69 e limiar de 0,70
+vai para o verificador. Se ele não confirmar, o CLI registra a pendência
+e retorna 2, inclusive na simulação sem publicação. O relatório lista
+os IDs encaminhados abaixo do limiar em `verification.escalated_ids`
+e os graves sem confirmação em `verification.unresolved_ids`. Consulte
+`candidates` para ver o diagnóstico original. Falhas de chamada e limites
+de verificação continuam suspendendo qualquer veredito.
+
+### Sugestões aplicáveis
+
+Ative `review.github_suggestions` com `review.verify_with` para habilitar
+sugestões nos dois modos. A opção vem desligada por padrão. O primeiro
+revisor propõe a linha completa em `replacement`. O segundo pode confirmar
+o defeito e rejeitar a correção. O bloco `suggestion` exige uma confirmação
+com `approve_replacement` igual ao booleano `true`. Confira os IDs em
+`verification.approved_replacement_ids`.
+
+Cada linha adicionada pode receber uma sugestão de até 500 caracteres,
+com o recuo original. Remoções, linhas com credenciais reconhecidas,
+texto inalterado, controles invisíveis e delimitadores de bloco inválidos
+ficam sem sugestão aplicável. O comentário explicativo continua disponível.
+O CodeMurphy não executa nem aplica o código proposto.
+
 ## Verificação por caminho
 
 Com `verify_with` configurado, `review.verify_paths` permite concentrar a

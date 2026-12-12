@@ -36,6 +36,26 @@ class InputsTests(unittest.TestCase):
         self.assertEqual([x.path for b in batches for x in b if x.changed], ["small.py"])
         self.assertEqual(coverage["omitted_lines"], 1)
 
+    def test_replacement_stays_together_across_a_batch_boundary(self):
+        files = [parse_patch("first.py", "@@ -0,0 +1 @@\n+" + "x" * 120),
+                 parse_patch("a.py", "@@ -1 +1 @@\n-" + "a" * 50 + "\n+" + "b" * 50)]
+        for anchored in (False, True):
+            config = load_config({"review": {"chunk_chars": 256, "structured_comments": True,
+                                             "anchored_evidence": anchored}})
+            batches, coverage = make_batches(files, config)
+            self.assertEqual([[x.kind for x in batch] for batch in batches], [["+"], ["-", "+"]])
+            self.assertEqual(coverage["reviewed_lines"], 3)
+            self.assertFalse(coverage["partial"])
+
+    def test_replacement_cannot_send_only_one_side_at_the_diff_budget(self):
+        cfg = load_config({"review": {"chunk_chars": 256, "max_diff_chars": 256}})
+        files = [parse_patch("first.py", "@@ -0,0 +1 @@\n+" + "x" * 120),
+                 parse_patch("a.py", "@@ -1 +1 @@\n-" + "a" * 50 + "\n+" + "b" * 50)]
+        batches, coverage = make_batches(files, cfg)
+        self.assertEqual([[x.path for x in batch] for batch in batches], [["first.py"]])
+        self.assertEqual(coverage["omitted_lines"], 2)
+        self.assertTrue(coverage["partial"])
+
     def test_gitignore_style_root_and_nested_rules(self):
         cfg = load_config({"review": {"exclude": ["**/*.lock"],
             "rules": [{"paths": ["src/*"], "instructions": "Check API compatibility."}]}})

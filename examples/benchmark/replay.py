@@ -13,7 +13,7 @@ from codemurphy.review import run_review
 
 
 def measure(config, base, files):
-    refs, warnings = local_refs(config, ".", base)
+    refs, warnings = local_refs(config, ".", base, files=files)
     sizes = []
 
     def offline(model, system, data, timeout, **options):
