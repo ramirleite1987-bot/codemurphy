@@ -1,12 +1,19 @@
+import json
 from pathlib import Path
 import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from codemurphy import context
 from codemurphy.config import load_config
-from codemurphy.context import MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, local_refs
+from codemurphy.context import (MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, Reference,
+                                local_refs, project_excerpts, select_refs)
+from codemurphy.diff import parse_patch
 from codemurphy.github import GitHub, GitHubError, github_refs
+from codemurphy.providers import Reply
+from codemurphy.review import run_review
 
 BASE = "a" * 40
 BIG = ("filler line\n" * (MAX_CONTEXT_BYTES // 12 + 10) + "## Firm isolation\nEvery query runs in withFirm.\n").encode()
@@ -15,6 +22,44 @@ BIG = ("filler line\n" * (MAX_CONTEXT_BYTES // 12 + 10) + "## Firm isolation\nEv
 def config():
     return load_config({"context": {"files": ["AGENTS.md", "CONTEXT.md"], "excerpts": [
         {"path": "CONTEXT.md", "anchor": "## Firm isolation", "lines": 2, "applies_to": ["packages/**"]}]}})
+
+
+class ContextReuseTests(unittest.TestCase):
+    def test_interleaved_excerpts_process_each_source_once_in_config_order(self):
+        cfg = load_config({"context": {"excerpts": [
+            {"path": path, "anchor": anchor, "lines": 1, "applies_to": [pattern]}
+            for path, anchor, pattern in [
+                ("a.md", "alpha", "a/**"), ("b.md", "beta", "b/**"), ("a.md", "gamma", "c/**"),
+                ("b.md", "missing", "b/**"), ("a.md", "missing", "a/**")]]}})
+        docs = {"a.md": b"alpha\ngamma", "b.md": b"beta"}
+        with patch.object(context, "reference", wraps=context.reference) as prepare:
+            refs, warnings = project_excerpts(cfg, "o/r", BASE, docs.get)
+        self.assertEqual(prepare.call_count, 2)
+        self.assertEqual([(r.id, r.start_line, r.text, r.applies_to) for r in refs], [
+            ("project:excerpt:01", 1, "alpha", ("a/**",)),
+            ("project:excerpt:02", 1, "beta", ("b/**",)),
+            ("project:excerpt:03", 2, "gamma", ("c/**",))])
+        self.assertIn("excerpt 4", warnings[0])
+        self.assertIn("excerpt 5", warnings[1])
+
+    def test_rankings_change_per_batch_without_retokenizing_references(self):
+        cfg = load_config({"models": [{"id": "m", "model": "fixture", "api_key_env": None}],
+                           "review": {"chunk_chars": 256}})
+        refs = [Reference("doc", "o/r", BASE, "rules.md", "alpha\n" + "line\n" * 42 + "beta")]
+        files = [parse_patch("api.py", "@@ -0,0 +1,2 @@\n+" + "alpha " * 30 + "\n+" + "beta " * 30)]
+        with patch.object(context, "_terms", wraps=context._terms) as terms:
+            report = run_review(cfg, files, refs, provider=lambda *args: Reply('{"findings":[]}', 1, 1))
+        self.assertEqual([b["references"][0]["start_line"] for b in report["context_trace"]], [1, 33])
+        self.assertEqual(sum("alpha\n" in c.args[0] for c in terms.call_args_list), 1)
+
+    def test_smaller_window_fits_exact_budget_when_best_match_does_not(self):
+        batch = parse_patch("a.py", "@@ -0,0 +1 @@\n+alpha").lines
+        ref = Reference("doc", "o/r", BASE, "docs.md", "alpha\n" * 32 + "tail")
+        tail = Reference("doc", "o/r", BASE, "docs.md", "tail", start_line=33)
+        for numbered in (False, True):
+            cost = len(json.dumps(tail.payload(numbered=numbered), separators=(",", ":"))) + 1
+            self.assertEqual(select_refs([ref], batch, cost, numbered=numbered), (tail,))
+            self.assertEqual(select_refs([ref], batch, cost - 1, numbered=numbered), ())
 
 
 class HostedSizeTests(unittest.TestCase):

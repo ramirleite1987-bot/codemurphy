@@ -15,6 +15,7 @@ Enviado (só números e identificadores):
 - lotes, arquivos e linhas revisadas/omitidas, cobertura parcial;
 - tokens de entrada e saída, custo estimado e faturado, requisições e falhas;
 - contagem de achados por severidade, achados determinísticos, verificação;
+- `review_verdict` com `APPROVE` ou `REQUEST_CHANGES` apenas em novas decisões publicadas;
 - modo (`primary`/`compare`/`static`), modo de revisão, revisão incremental
   (`off`, `full` ou `delta`) e resultado da publicação;
 - mensagens curtas de erro do provedor (por exemplo `HTTP 429`), já mascaradas;

@@ -1,0 +1,50 @@
+name: CodeMurphy
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+concurrency:
+  group: codemurphy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  review:
+    if: >-
+      vars.CODEMURPHY_APP_CLIENT_ID != '' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      # Execute only the trusted action at the event's base commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CODEMURPHY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CODEMURPHY_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+      - name: Verify CodeMurphy identity
+        if: steps.app.outputs.app-slug != 'codemurphy' || steps.app.outputs.token == ''
+        run: |
+          echo "::error::Expected an installation token for codemurphy[bot]."
+          exit 1
+      - uses: ./
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          publisher-login: ${{ steps.app.outputs.app-slug }}[bot]
+          trusted-base: main
+          mode: primary
+          publish: 'true'
+          review-mode: approve-reject
+          publish-scope: primary
+          incremental: 'false'
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          posthog-api-key: ${{ secrets.POSTHOG_PROJECT_KEY }}
+          config-path: examples/self-review.json

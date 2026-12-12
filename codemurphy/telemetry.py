@@ -133,6 +133,8 @@ def review_events(report, *, command, exit_code, duration_ms, environ=None, now=
         "incremental_mode": incremental.get("mode") or "off",
         "incremental_files": incremental.get("files"), "incremental_unchanged_files": incremental.get("unchanged_files"),
         "publication": _publication(report.get("publication")),
+        "review_verdict": {"posted (APPROVE)": "APPROVE", "posted (REQUEST_CHANGES)": "REQUEST_CHANGES"}.get(
+            report.get("publication")) if report.get("review_mode") == "approve-reject" else None,
         "context_available": report.get("context_available"), "context_used": report.get("context_used"),
         "warnings_count": len(report.get("warnings") or []),
     }

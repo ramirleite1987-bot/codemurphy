@@ -1,0 +1,67 @@
+# Qualidade e tempo de revisão no CodeMurphy
+
+A decisão mais importante para este projeto é quanto do diff o revisor consegue analisar com o contexto certo. Se o limite de entrada corta a alteração, o GitHub pode ficar sem comentário mesmo quando há um problema real. Se o contrato de outro arquivo entra no lote, o modelo pode explicar com precisão uma regra que não se aplica.
+
+## O que testar em cada projeto
+
+O [perfil para o próprio CodeMurphy](../examples/self-review.json) separa publicação no GitHub, interpretação de diffs e cálculo de métricas. Por exemplo, ao tocar em `github.py`, ele fornece o trecho que diz quando suspender um veredito. Ao tocar em `benchmark.py`, fornece a definição das populações comparadas. A seleção usa a versão do contrato no commit de base.
+
+O perfil pede um exemplo concreto, o comportamento anterior, o impacto, a menor correção e um teste. Limita a quatro comentários inline e chama o segundo modelo quando o principal propõe achados elegíveis. A seleção de âncoras e a validação de citações confirmam a localização da evidência. A validade da conclusão ainda depende do raciocínio do revisor.
+
+Exemplo de comentário sobre a espera pelo verificador na versão anterior
+
+> **O verificador pode ficar sem tempo mesmo com uma vaga livre.** Em `compare`, com prazo de 6 s e o principal já concluído, esperar 1,1 s por um modelo secundário deixa menos dos 5 s mínimos para iniciar a confirmação. O PR fica sem revisão publicada. Inicie a confirmação quando o principal terminar. No teste, bloqueie o secundário até o verificador começar e confira que ambos aparecem no relatório.
+
+Para outro projeto, substitua as regras, os caminhos e as âncoras pelos contratos locais. Confira `context_trace` no relatório de uma revisão sem publicação. Um trecho com `applies_to` só pode ser citado por um achado em caminho correspondente, mesmo em um lote misto. O código de rejeição é `context_scope_mismatch`.
+
+## Medidas locais reproduzíveis
+
+Na raiz do repositório com o histórico Git disponível, rode sem credenciais:
+
+```sh
+python -m examples.benchmark.replay 68a9ec6 examples/codemurphy.json examples/self-review.json
+```
+
+A simulação cobre dez commits do histórico principal até `68a9ec6`, inclusive. O provedor local responde com uma lista vazia, então a simulação não inclui chamadas ao verificador. Cada mediana de tempo no JSON usa nove execuções de `run_review` com o diff e as referências já carregados. As contagens abaixo correspondem a uma passagem pelos dez diffs.
+
+| Perfil | Linhas alteradas preparadas | Diffs parciais | Chamadas simuladas | Caracteres de sistema e entrada |
+| --- | ---: | ---: | ---: | ---: |
+| Exemplo geral | 2.867 de 3.297 | 2 | 31 | 527.405 |
+| Específico para o CodeMurphy | 3.297 de 3.297 | 0 | 22 | 491.421 |
+
+Os dois diffs parciais foram o painel (`6621d35`) e a telemetria (`efcb047`). O perfil específico usa lotes de até 24 mil caracteres, orçamento de 160 mil por diff e até oito lotes. O exemplo geral usa 14 mil, 80 mil e doze. Também mudam os prompts e as referências. Os números comparam perfis inteiros. Lotes maiores podem aumentar a latência de uma chamada e diluir a atenção do modelo. Caracteres não medem tokens faturados, e preparar todas as linhas não garante encontrar todos os bugs.
+
+## Calibração por feedback
+
+Grave revisões em modo `primary` com `--db` ou importe os relatórios JSON com `record`. Classifique os achados com `feedback`, incluindo os úteis. Execute a simulação com o mesmo arquivo de configuração usado na revisão.
+
+```sh
+codemurphy calibrate --db history.sqlite3 --repo codemurphy --config examples/self-review.json
+```
+
+Use o identificador exato de `source.repo`. No GitHub é `owner/repo`. Localmente é o nome da pasta, então mantenha bancos separados para projetos locais homônimos. A consulta usa o hash da política, incluindo modelos, endpoints e seletores de contexto, e a versão do prompt. Mudanças no conteúdo dos arquivos ou em um modelo servido sob o mesmo nome podem ocorrer sem mudar a política.
+
+- A simulação usa achados finais exclusivos do modelo principal em modo `primary`. Exclui a checagem estática e o modo `compare`, que pode combinar resultados com confianças diferentes.
+- O SQLite passa a registrar também confiança, severidade, hash da configuração, versão do prompt, categoria e índices das regras aplicáveis. Os caminhos e as instruções dessas regras ficam fora do banco. Os votos antigos continuam em `metrics`. Achados sem pontuação ou com o hash antigo ficam fora da calibração.
+- O comando procura o menor limiar acima do atual, em centésimos, que teria filtrado falsos positivos de severidade baixa ou média em pelo menos três entradas distintas. Exige também achados úteis em pelo menos três entradas distintas. A identidade é `input_sha256`. Repetir o mesmo diff com a mesma entrada não amplia essa contagem.
+- Qualquer achado útil, duplicado, incerto, sem voto ou de severidade alta ou crítica no conjunto avaliado limita o aumento. Se faltar evidência, `proposal` vem como `null`. Um resultado `validate_on_holdout` inclui o trecho de configuração proposto e o número de falsos positivos que teriam sido filtrados.
+
+`recurring_false_positives` mostra as categorias com falsos positivos em pelo menos três entradas distintas, mesmo quando não há proposta de limiar. Cada categoria traz a contagem em `inputs`. A lista `rules` inclui apenas índices de `review.rules` (a partir de 1) que também atingiram esse mínimo na categoria. A associação exige o caminho exato do achado em `matched_paths`. Um achado pode corresponder a várias regras.
+
+Por exemplo, se `correctness` aparecer com `index` 2 no perfil do CodeMurphy, examine os casos de diff e contexto antes de rever a segunda regra. A coincidência indica onde investigar, sem demonstrar que a regra causou o erro. Alterar o voto com `feedback` atualiza o diagnóstico na próxima execução de `calibrate`.
+
+Três entradas são uma proteção inicial contra repetições. O resultado é uma hipótese para testar em PRs independentes. O comando não treina modelos, edita arquivos de configuração ou mede bugs que o revisor deixou passar. Ele simula o filtro nos achados registrados, sem repetir a verificação, a deduplicação ou a publicação.
+
+## Comparação com outras ferramentas
+
+| Referência consultada | Capacidade observada | Implicação para o CodeMurphy |
+| --- | --- | --- |
+| [CodeRabbit, configuração de um projeto oficial](https://github.com/coderabbitai/skills/blob/218590c03ecb1eee32e457870d90234656d591e4/.coderabbit.yaml) | Instruções por caminho, revisão incremental e aprendizados locais | Manter as regras no repositório. Usar os votos locais como base para propostas revisáveis. |
+| [GitHub Copilot Code Review](https://github.com/github/docs/blob/9fb65586695730468eb620cc391d312f00094793/content/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/code-review.md) | Esforço adaptativo e memória por repositório | Usar `review.verify_paths` em modo de comentário para concentrar a segunda opinião em mudanças de maior risco. Hoje, quando configurado, o verificador recebe os candidatos elegíveis do principal por lote, até o limite de 12. |
+| [PR-Agent comunitário](https://github.com/The-PR-Agent/pr-agent/blob/c5af43a14fc9830574e37edce3b7a85a31d68555/pr_agent/settings/configuration.toml) | Estado persistente de achados e instruções do repositório | A deduplicação atual evita republicar a mesma linha. Vale medir se ela também oculta regressões distintas em linhas iguais antes de mudar a identidade do achado. |
+
+Para comparar qualidade, reserve uma amostra de PRs reais por projeto, com casos limpos, alterações pequenas e grandes, e falhas rotuladas em revisão humana. Separe os PRs usados para calibrar dos que decidem a adoção. Congele diff, contexto e regras. Inclua termos em português nos rótulos se os revisores responderem em português. As palavras-chave da suíte sintética são majoritariamente em inglês.
+
+Importe os comentários de cada ferramenta [no formato de baseline](benchmark.md). Compare `published-primary` com os comentários efetivamente publicados pelos demais revisores. Examine os casos completos em comum e informe também quantos cada ferramenta deixou de concluir. Valide manualmente os acertos, pois coincidência de linha e palavra-chave pode esconder explicações erradas.
+
+Para adotar uma mudança, confira se preservou os defeitos graves detectados, o recall ponderado e a cobertura. Depois compare precisão, alertas em PRs limpos, utilidade dos comentários e custo por PR. Meça o p95 de ponta a ponta do mesmo evento de início até o resultado disponível, separando primeira revisão de atualização incremental. O tempo local de preparação e a latência por chamada não substituem essa medida.

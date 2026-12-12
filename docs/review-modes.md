@@ -24,6 +24,18 @@ O modo formal compara commits imutáveis a partir do merge base, com limite
 de 300 arquivos. Rascunhos e alterações de base, origem ou head durante a
 revisão também suspendem o veredito.
 
+## Verificação por caminho
+
+Com `verify_with` configurado, `review.verify_paths` permite concentrar a
+segunda opinião em mudanças de risco no CLI local e no modo `comment`.
+Por exemplo, use `"verify_paths": ["billing/**", "**/migrations/**"]`.
+Se algum caminho atual ou anterior corresponder à lista, o verificador
+recebe as propostas elegíveis de toda a revisão. Sem correspondência,
+o principal continua revisando e o relatório registra
+`verification_skipped: "no_matching_paths"`. Uma lista vazia mantém a
+verificação em todos os caminhos. O modo `approve-reject` sempre exige a
+verificação de todos os candidatos do principal, independentemente da lista.
+
 ## Revisão incremental e comentários repetidos
 
 No modo `comment`, cada comentário inline leva uma impressão digital oculta
@@ -48,29 +60,24 @@ A revisão incremental exige publicação no modo `comment` e não combina
 com `--fail-on`: o status do job precisa refletir o PR inteiro. A Action
 só ativa o modo incremental quando essas condições valem.
 
-No CLI:
+## Autoria da revisão
+
+Siga o [guia do GitHub App](github-app.md) para publicar como
+`codemurphy[bot]`. A Action exige um token próprio para publicar um veredito
+formal. O token padrão do Actions identifica o autor como
+`github-actions[bot]`. Informar um login diferente não altera o autor.
+
+No CLI, defina `CODEMURPHY_GITHUB_TOKEN` com um token de instalação do App
+no ambiente e execute o comando abaixo.
 
 ```bash
 codemurphy github --repo owner/repo --pr 123 --config .codemurphy.json \
-  --review-mode approve-reject --publish
+  --review-mode approve-reject --publisher-login 'codemurphy[bot]' --publish
 ```
 
-Na Action, adicione aos inputs do passo:
-
-```yaml
-with:
-  review-mode: approve-reject
-  publish: 'true'
-```
-
-O token precisa de `pull-requests: write`. Para aprovar com o
-`GITHUB_TOKEN`, a configuração
-[Allow GitHub Actions to create and approve pull requests](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#preventing-github-actions-from-creating-or-approving-pull-requests)
-precisa permitir a operação. Se usar um token de instalação de outro GitHub
-App, informe o login do bot com `publisher-login` na Action ou
-`--publisher-login` no CLI. O GitHub exige que a aprovação venha de uma
-identidade diferente da autora do PR. Se o GitHub recusar o veredito, o
-CodeMurphy informa a falha e não tenta enviar outro tipo de revisão.
+O GitHub exige que a aprovação venha de uma identidade diferente da autora
+da PR. Se o GitHub recusar o veredito, o CodeMurphy informa a falha e
+não tenta enviar outro tipo de revisão.
 
 A deduplicação usa o autor da revisão e os commits exatos de base e head.
 Um comentário anterior não suprime um veredito. A última decisão formal

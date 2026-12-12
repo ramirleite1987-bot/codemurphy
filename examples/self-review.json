@@ -1,0 +1,61 @@
+{
+  "primary": "reviewer",
+  "models": [
+    {
+      "id": "reviewer",
+      "provider": "openai-compatible",
+      "model": "gpt-5-mini",
+      "api_key_env": "OPENAI_API_KEY",
+      "reasoning_effort": "low",
+      "max_output_tokens": 6000
+    },
+    {
+      "id": "verifier",
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-6",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "max_output_tokens": 4000
+    }
+  ],
+  "review": {
+    "language": "Português do Brasil",
+    "structured_comments": true,
+    "anchored_evidence": true,
+    "verify_with": "verifier",
+    "max_comments": 4,
+    "chunk_chars": 24000,
+    "max_diff_chars": 160000,
+    "max_batches": 8,
+    "instructions": "Abra o título com a falha observável. Para o mesmo exemplo de entrada, mostre o que acontecia antes e depois. Dê a menor correção e um teste com resultado esperado. Evite repetir o título nos demais campos.",
+    "rules": [
+      {
+        "paths": ["codemurphy/github.py", "codemurphy/cli.py", "action.yml"],
+        "instructions": "Confira se mudanças de base ou head, falhas de lote e revisões parciais permitem postar um veredito indevido. Distinga comment de approve-reject."
+      },
+      {
+        "paths": ["codemurphy/review.py", "codemurphy/context.py", "codemurphy/diff.py"],
+        "instructions": "Trace a linha alterada até a citação e o comentário. Em lotes mistos confira o caminho, o lado e o intervalo da referência. Para alegar lentidão, identifique o trabalho repetido e a dimensão que o multiplica."
+      },
+      {
+        "paths": ["codemurphy/benchmark.py", "codemurphy/history.py"],
+        "instructions": "Procure um caso em que resultados ausentes, repetições ou modelos distintos alterem o denominador ou atribuam crédito indevido. Mostre os valores com um exemplo pequeno."
+      }
+    ]
+  },
+  "context": {
+    "excerpts": [
+      {
+        "path": "docs/review-modes.md",
+        "anchor": "Para publicar um veredito, configure",
+        "lines": 11,
+        "applies_to": ["codemurphy/github.py", "codemurphy/cli.py", "action.yml"]
+      },
+      {
+        "path": "docs/benchmark.md",
+        "anchor": "O relatório JSON inclui pontuações por caso",
+        "lines": 9,
+        "applies_to": ["codemurphy/benchmark.py"]
+      }
+    ]
+  }
+}

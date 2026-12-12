@@ -154,6 +154,19 @@ class ConfigChangeTests(unittest.TestCase):
 
 
 class MetricsTests(unittest.TestCase):
+    def test_summary_measures_coverage_and_confirmation_separately_from_latency(self):
+        queries = panel.metric_queries(7, REPO)
+        summary = queries["summary"]
+        self.assertIn("quantile(0.95)(toFloat(properties.duration_ms))", summary)
+        self.assertIn("quantile(0.95)(toFloat(properties.wall_ms))", queries["models"])
+        self.assertIn("sum(toFloat(properties.reviewed_lines))", summary)
+        self.assertIn("nullIf(sum(toFloat(properties.eligible_lines)), 0)", summary)
+        self.assertIn("nullIf(sum(toFloat(properties.requests)), 0)", queries["models"])
+        for prop in ("verification_checked", "verification_confirmed"):
+            self.assertIn(f"sumIf(toFloat(properties.{prop})", summary)
+        self.assertEqual(summary.count("toFloat(properties.failed_requests) = 0"), 2)
+        self.assertIn("coalesce(properties.review_verdict, properties.publication) AS publication", queries["recent"])
+
     def test_queries_are_bounded_and_filtered(self):
         queries = panel.metric_queries(30, REPO)
         self.assertEqual(set(queries), {"summary", "daily", "models", "recent"})

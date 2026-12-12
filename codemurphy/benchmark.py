@@ -223,6 +223,8 @@ def evaluate(suite, config, *, static_only=False, baselines=None, provider=call)
         report = run_review(config, case.files, case.refs, mode="compare",
                             static_only=static_only, provider=provider)
         snapshots[case.id] = {"input_sha256": report["input_sha256"], "coverage": report["coverage"]}
+        if reason := report.get("verification_skipped"):
+            snapshots[case.id]["verification_skipped"] = reason
         anchors = {(x.path, x.side, x.number) for f in case.files for x in f.lines if x.changed}
         partial = report["coverage"]["partial"]
         verification = report.get("verification")

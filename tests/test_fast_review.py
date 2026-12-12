@@ -5,6 +5,7 @@ from io import StringIO
 import json
 import os
 import tempfile
+from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -66,6 +67,33 @@ class ConfigTests(TestCase):
 
 class DeadlineTests(TestCase):
     FILES = [parse_patch("a.py", "@@ -0,0 +1 @@\n+a = 1")]
+
+    def test_verification_can_start_while_a_comparison_reviewer_is_busy(self):
+        models = [{"id": "shadow", "model": "slow"}, MODEL, {"id": "critic", "model": "verifier"}]
+        cfg = load_config({"models": models, "primary": "m", "review": {"verify_with": "critic", "max_parallel": 3}})
+        verifying = Event()
+
+        def provider(model, system, data, timeout):
+            payload = json.loads(data)
+            if "candidates" in payload:
+                verifying.set()
+                [candidate] = payload["candidates"]
+                return Reply(json.dumps({"confirmed": [{"id": candidate["id"], "quote": "a = 1"}]}), 5, 3)
+            if model.id == "shadow":
+                self.assertTrue(verifying.wait(timeout=2), "Verification waited for the shadow reviewer")
+            if model.id == "m":
+                finding = {"path": "a.py", "side": "RIGHT", "line": 1, "quote": "a = 1",
+                           "title": "Wrong initial value", "detail": "First item gets index 1.",
+                           "category": "correctness", "severity": "medium", "confidence": .9,
+                           "suggestion": "Start at zero."}
+                return Reply(json.dumps({"findings": [finding]}), 5, 10)
+            return Reply('{"findings": []}', 5, 1)
+
+        report = run_review(cfg, self.FILES, mode="compare", provider=provider)
+        self.assertEqual(report["verification"]["confirmed"], 1)
+        self.assertEqual(list(report["models"]), ["shadow", "m", "critic"])
+        self.assertEqual(list(report["candidates"]), ["static", "shadow", "m", "critic"])
+        self.assertEqual(report["context_trace"][0]["reviewers"]["shadow"], "completed")
 
     def test_request_timeout_is_capped_by_the_time_left(self):
         seen = []

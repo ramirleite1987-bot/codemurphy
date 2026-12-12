@@ -19,7 +19,8 @@ main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
 label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
 label > * { color: var(--fg); font-size: 14px; }
 .status { color: var(--muted); min-height: 1.4em; } .status.error { color: var(--bad); } .status.ok { color: var(--good); }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
 .kpi b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; } .kpi span { color: var(--muted); font-size: 12px; }
 table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 12px;

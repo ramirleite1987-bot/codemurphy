@@ -165,6 +165,7 @@ class Config:
     files: tuple[str, ...] = ()
     linked: tuple[Linked, ...] = ()
     excerpts: tuple[Excerpt, ...] = ()
+    verify_paths: tuple[str, ...] = ()
 
     def excluded(self, path):
         return (sensitive_path(path) or
@@ -296,7 +297,7 @@ def load_config(raw=None):
     obj(raw, "models primary review context", "config")
     review = obj(raw.get("review", {}), "categories include exclude include_pr_text language instructions rules min_severity "
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
-                 "max_parallel timeout structured_comments anchored_evidence verify_with deadline max_changed_lines "
+                 "max_parallel timeout structured_comments anchored_evidence verify_with verify_paths deadline max_changed_lines "
                  "skip_bots skip_label max_reviews_per_hour", "review")
     context = obj(raw.get("context", {}), "files linked excerpts", "context")
     models = tuple(_model(x) for x in array(raw.get("models", []), "models", 8))
@@ -331,6 +332,9 @@ def load_config(raw=None):
         string(instructions, "review.instructions")
     def patterns(value):
         return tuple(string(x, "path pattern", 200) for x in array(value, "path patterns", 30))
+    verify_paths = patterns(review.get("verify_paths", []))
+    if verify_paths and not verifier:
+        raise ConfigError("review.verify_paths requires review.verify_with")
     rules = []
     for rule in array(review.get("rules", []), "rules", 10):
         obj(rule, "paths instructions", "path rule")
@@ -362,7 +366,7 @@ def load_config(raw=None):
                   min_confidence=number(review.get("min_confidence", .7), "min_confidence", 0, 1),
                   max_comments=bounded("max_comments", 12, 0, 30), structured_comments=structured,
                   anchored_evidence=anchored,
-                  verify_with=verifier, chunk_chars=chunk, max_diff_chars=budget,
+                  verify_with=verifier, verify_paths=verify_paths, chunk_chars=chunk, max_diff_chars=budget,
                   max_context_chars=bounded("max_context_chars", 8000, 0, 30000),
                   max_batches=bounded("max_batches", 12, 1, 32),
                   max_parallel=bounded("max_parallel", 4, 1, 8),
