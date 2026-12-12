@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CodeMurphy · Painel</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>CodeMurphy <span>painel</span></h1>
+    <nav>
+      <button type="button" data-tab="metrics" class="active">Métricas</button>
+      <button type="button" data-tab="models">Modelos</button>
+      <a id="dashboard-link" hidden target="_blank" rel="noopener noreferrer">Dashboard no PostHog ↗</a>
+    </nav>
+  </header>
+  <main>
+    <section id="tab-metrics">
+      <div class="toolbar">
+        <label>Período
+          <select id="m-days"><option value="7">7 dias</option><option value="30" selected>30 dias</option><option value="90">90 dias</option></select>
+        </label>
+        <label>Repositório <select id="m-repo"><option value="">Todos</option></select></label>
+        <button type="button" id="m-refresh">Atualizar</button>
+      </div>
+      <p id="m-status" class="status"></p>
+      <div id="kpis" class="kpis"></div>
+      <h2>Por dia</h2>
+      <div id="daily-chart" class="chart"></div>
+      <h2>Por modelo</h2>
+      <div id="models-table"></div>
+      <h2>Últimas execuções</h2>
+      <div id="recent-table"></div>
+    </section>
+
+    <section id="tab-models" hidden>
+      <div class="toolbar">
+        <label>Repositório <select id="c-repo"></select></label>
+        <button type="button" id="c-reload">Recarregar</button>
+      </div>
+      <p id="c-status" class="status"></p>
+      <div id="pending"></div>
+      <div id="editor" hidden>
+        <h2>Modelos</h2>
+        <p class="hint">As chaves continuam nos secrets do GitHub. Aqui você escolhe só qual variável cada modelo usa.</p>
+        <div id="models"></div>
+        <button type="button" id="add-model">+ Adicionar modelo</button>
+        <div class="grid">
+          <label>Modelo principal <select id="primary"></select></label>
+          <label>Verificador (segunda opinião) <select id="verify"></select></label>
+          <label>Severidade mínima
+            <select id="min-severity"><option>low</option><option>medium</option><option>high</option><option>critical</option></select>
+          </label>
+          <label>Confiança mínima <input id="min-confidence" type="number" min="0" max="1" step="0.05"></label>
+          <label>Máx. comentários <input id="max-comments" type="number" min="0" max="50" step="1"></label>
+          <label>Idioma <input id="language" type="text" maxlength="80"></label>
+        </div>
+        <details>
+          <summary>JSON completo (avançado)</summary>
+          <textarea id="raw" spellcheck="false" rows="22"></textarea>
+          <button type="button" id="apply-raw">Aplicar JSON</button>
+        </details>
+        <div class="actions">
+          <input id="summary" type="text" maxlength="200" placeholder="Resumo da mudança (vira o título do PR)">
+          <button type="button" id="validate">Validar</button>
+          <button type="button" id="propose" class="primary">Abrir PR</button>
+        </div>
+        <p id="result" class="status"></p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

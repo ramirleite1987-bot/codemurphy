@@ -19,6 +19,9 @@ REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}/[A-Za-z0-9_.-]{1,100}\Z")
 SHA = re.compile(r"[a-f0-9]{40}\Z")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}\Z")
+# Credential variables a base-branch config may name: the ones the GitHub Action exposes.
+BASE_CONFIG_KEY_ENVS = frozenset({None, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+                                  "OPENROUTER_API_KEY", "CLINE_API_KEY", "CODEMURPHY_MODEL_API_KEY"})
 
 
 class ConfigError(ValueError):
