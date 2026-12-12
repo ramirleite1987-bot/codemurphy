@@ -188,7 +188,12 @@ pelo input `cline-api-key`, exposto como `CLINE_API_KEY`. O CodeMurphy chama
 `https://api.cline.bot/api/v1` com o cabeçalho `X-Response-Format: openai`.
 A Cline não oferece o pedido de retenção zero que o perfil OpenRouter exige:
 o diff segue a política de dados da Cline. Veja [o perfil de
-exemplo](examples/cline.json).
+exemplo](examples/cline.json). O DeepSeek do ClinePass raciocina muito em código
+real: um lote de 3000 caracteres pode gastar de 30 a 40 mil tokens antes da
+resposta. Por isso o exemplo usa lotes pequenos (`chunk_chars: 3000`),
+`max_output_tokens: 64000` (o teto é 128000) e `timeout: 300`. Com tetos menores,
+a Cline devolve HTTP 500 com "empty response content". Cada lote leva de 1 a 3
+minutos.
 
 Para usar OpenRouter, veja [o perfil de exemplo](examples/openrouter.json)
 e [o guia de hospedagem e credenciais](docs/hosting.md). O workflow piloto

@@ -6,8 +6,12 @@
       "provider": "cline",
       "model": "cline-pass/deepseek-v4.1-flash",
       "json_schema": true,
-      "max_output_tokens": 12000,
-      "reasoning_effort": "low"
+      "max_output_tokens": 64000,
+      "reasoning_effort": "minimal"
     }
-  ]
+  ],
+  "review": {
+    "chunk_chars": 3000,
+    "timeout": 300
+  }
 }
