@@ -9,6 +9,8 @@ on:
     paths:
       - pyproject.toml
       - codemurphy/__init__.py
+      - .github/workflows/release.yml
+      - scripts/release.py
   workflow_dispatch:
     inputs:
       dry-run:
