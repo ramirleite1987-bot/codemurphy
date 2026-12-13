@@ -43,8 +43,15 @@
       <p id="c-status" class="status"></p>
       <div id="pending"></div>
       <div id="editor" hidden>
+        <h2>Execução</h2>
+        <p class="hint">Valem para o workflow do CodeMurphy no repositório, no lugar de variáveis do GitHub.</p>
+        <div class="grid">
+          <label class="check"><input id="wf-review" type="checkbox"> Revisão com modelo ligada</label>
+          <label>Onde os jobs rodam <select id="wf-runner"></select></label>
+        </div>
+        <div id="secrets"></div>
         <h2>Modelos</h2>
-        <p class="hint">As chaves continuam nos secrets do GitHub. Aqui você escolhe só qual variável cada modelo usa.</p>
+        <p class="hint">As chaves continuam nos secrets do GitHub (o painel nunca vê o valor). Aqui você escolhe só qual variável cada modelo usa.</p>
         <div id="models"></div>
         <button type="button" id="add-model">+ Adicionar modelo</button>
         <div class="grid">

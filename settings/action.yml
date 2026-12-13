@@ -1,0 +1,38 @@
+name: CodeMurphy settings
+description: >-
+  Reads the workflow settings (workflow.runner and workflow.review) of a CodeMurphy config from the trusted
+  base branch, so the CodeMurphy panel can choose where the review jobs run without repository variables.
+inputs:
+  github-token:
+    description: Token that can read the config file (contents read).
+    default: '${{ github.token }}'
+  trusted-base:
+    description: Branch to read the config from. Use the same branch as the review jobs.
+    required: true
+  config-path:
+    description: Config file to read.
+    default: .codemurphy.json
+  default-runner:
+    description: Runner when the config names none (github, vps or vps-review).
+    default: github
+outputs:
+  runs-on:
+    description: JSON for runs-on, used as fromJSON(needs.<job>.outputs.runs-on).
+    value: '${{ steps.read.outputs.runs-on }}'
+  runner:
+    description: The runner name that was chosen.
+    value: '${{ steps.read.outputs.runner }}'
+  review:
+    description: '"true" when the model review is on (workflow.review).'
+    value: '${{ steps.read.outputs.review }}'
+runs:
+  using: composite
+  steps:
+    - id: read
+      shell: bash
+      env:
+        CM_TOKEN: '${{ inputs.github-token }}'
+        CM_TRUSTED_BASE: '${{ inputs.trusted-base }}'
+        CM_CONFIG: '${{ inputs.config-path }}'
+        CM_DEFAULT_RUNNER: '${{ inputs.default-runner }}'
+      run: python3 -I "$GITHUB_ACTION_PATH/read_settings.py"

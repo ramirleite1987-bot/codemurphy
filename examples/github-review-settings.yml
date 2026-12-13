@@ -1,0 +1,66 @@
+# CodeMurphy in observation mode, with the runner and the model review chosen in .codemurphy.json
+# (workflow.runner, workflow.review) instead of repository variables, so the CodeMurphy panel can
+# change them by pull request. The model key stays a repository secret: when it is empty, the
+# review step warns and finishes green. Pin both uses: to the same full commit SHA.
+name: CodeMurphy review
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+concurrency:
+  group: codemurphy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  settings:
+    name: Review settings
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    # Decides where the other jobs run, so it runs on GitHub (a few seconds).
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      runs-on: ${{ steps.read.outputs.runs-on }}
+      review: ${{ steps.read.outputs.review }}
+    steps:
+      - id: read
+        uses: ramirleite1987-bot/codemurphy/settings@COMMIT_SHA
+        with:
+          trusted-base: main
+
+  static:
+    name: Credential check
+    needs: settings
+    runs-on: ${{ fromJSON(needs.settings.outputs.runs-on) }}
+    timeout-minutes: 5
+    steps:
+      - uses: ramirleite1987-bot/codemurphy@COMMIT_SHA
+        with:
+          trusted-base: main
+          static-only: 'true'
+          publish: 'false'
+
+  review:
+    name: Model review (observation)
+    needs: settings
+    if: needs.settings.outputs.review == 'true' && github.actor != 'dependabot[bot]'
+    runs-on: ${{ fromJSON(needs.settings.outputs.runs-on) }}
+    timeout-minutes: 15
+    steps:
+      - id: review
+        uses: ramirleite1987-bot/codemurphy@COMMIT_SHA
+        with:
+          trusted-base: main
+          openrouter-api-key: ${{ secrets.OPENROUTER_API_KEY }}
+          mode: primary
+          publish: 'false'
+      - if: ${{ !cancelled() && steps.review.outputs.report-path != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codemurphy-pr-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
+          path: ${{ steps.review.outputs.report-path }}
+          retention-days: 7
+          if-no-files-found: ignore

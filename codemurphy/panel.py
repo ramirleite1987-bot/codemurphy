@@ -22,7 +22,7 @@ import sys
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import __version__
-from .config import BASE_CONFIG_KEY_ENVS, REPO, ConfigError, load_config, repo_name, safe_path
+from .config import BASE_CONFIG_KEY_ENVS, REPO, RUNNERS, ConfigError, load_config, repo_name, safe_path
 from .http import RequestError, json_request
 from .redact import redact
 
@@ -64,7 +64,8 @@ def load_settings(raw):
     data = json.loads(raw) if isinstance(raw, str) else raw
     if not isinstance(data, dict):
         raise ConfigError("Panel settings must be a JSON object")
-    unknown = data.keys() - {"listen", "port", "allowed_hosts", "repos", "config_path", "posthog", "dashboard_url"}
+    unknown = data.keys() - {"listen", "port", "allowed_hosts", "repos", "config_path", "config_paths", "posthog",
+                             "dashboard_url"}
     if unknown:
         raise ConfigError(f"Unknown panel settings: {', '.join(sorted(unknown))}")
     repos = data.get("repos", [])
@@ -74,6 +75,12 @@ def load_settings(raw):
     config_path = data.get("config_path", ".codemurphy.json")
     if not safe_path(config_path):
         raise ConfigError("config_path must be a safe repository-relative path")
+    # A repository whose model review reads another file (for example .codemurphy.openrouter.json, kept apart
+    # so the credential check keeps its own scope) names it here.
+    config_paths = data.get("config_paths", {})
+    if (not isinstance(config_paths, dict) or not set(config_paths) <= set(repos)
+            or not all(isinstance(v, str) and safe_path(v) for v in config_paths.values())):
+        raise ConfigError("config_paths must map listed repositories to safe repository-relative paths")
     port = data.get("port", 8787)
     if type(port) is not int or not 1 <= port <= 65535:
         raise ConfigError("port must be an integer from 1 to 65535")
@@ -103,7 +110,8 @@ def load_settings(raw):
     if dashboard is not None and (not isinstance(dashboard, str) or urlsplit(dashboard).scheme != "https"):
         raise ConfigError("dashboard_url must be an https URL")
     return {"listen": listen, "port": port, "allowed_hosts": hosts, "repos": repos,
-            "config_path": config_path, "posthog": posthog, "dashboard_url": dashboard}
+            "config_path": config_path, "config_paths": dict(config_paths), "posthog": posthog,
+            "dashboard_url": dashboard}
 
 
 # --- Model settings -----------------------------------------------------------------------------
@@ -172,6 +180,25 @@ def read_repo(github, repo, path):
                for p in pulls if str((p.get("head") or {}).get("ref", "")).startswith(BRANCH_PREFIX)]
     return {"repo": repo, "branch": branch, "path": path, "config": config, "sha": sha, "error": error,
             "pending": pending}
+
+
+def secret_status(github, repo, config):
+    """Whether each Actions secret the configured models need exists (True/False), or None when unknown.
+
+    Only the secret's metadata is read (the token needs the Secrets read permission); values never leave GitHub.
+    The workflows name each secret after the variable the model reads, as the Action inputs do.
+    """
+    models = (config or {}).get("models") if isinstance(config, dict) else None
+    names = sorted({m.get("api_key_env") for m in models or [] if isinstance(m, dict)
+                    and m.get("api_key_env") in BASE_CONFIG_KEY_ENVS and m.get("api_key_env")})
+    status = {}
+    for name in names:
+        try:
+            github.call(f"/repos/{repo}/actions/secrets/{name}")
+            status[name] = True
+        except PanelError as exc:
+            status[name] = False if exc.status == HTTPStatus.NOT_FOUND else None
+    return status
 
 
 def propose_change(github, repo, path, config, summary="", now=None):
@@ -295,14 +322,21 @@ class Panel:
             raise PanelError("Repository not allowed in this panel", HTTPStatus.FORBIDDEN)
         return value
 
+    def config_path(self, repo):
+        return self.settings["config_paths"].get(repo, self.settings["config_path"])
+
     def get(self, path, query):
         if path == "/api/state":
-            return {"version": __version__, "repos": self.settings["repos"],
-                    "config_path": self.settings["config_path"], "dashboard_url": self.settings["dashboard_url"],
+            return {"version": __version__, "repos": self.settings["repos"], "runners": list(RUNNERS),
+                    "config_path": self.settings["config_path"], "config_paths": self.settings["config_paths"],
+                    "dashboard_url": self.settings["dashboard_url"],
                     "metrics": bool(self.settings["posthog"] and self.posthog_token),
                     "github": bool(self.github.token)}
         if path == "/api/config":
-            return read_repo(self.github, self.repo((query.get("repo") or [""])[0]), self.settings["config_path"])
+            repo = self.repo((query.get("repo") or [""])[0])
+            data = read_repo(self.github, repo, self.config_path(repo))
+            data["secrets"] = secret_status(self.github, repo, data["config"])
+            return data
         if path == "/api/metrics":
             try:
                 days = int((query.get("days") or ["30"])[0])
@@ -319,7 +353,8 @@ class Panel:
             validate_config(body.get("config"))
             return {"ok": True}
         if path == "/api/propose":
-            return propose_change(self.github, self.repo(body.get("repo")), self.settings["config_path"],
+            repo = self.repo(body.get("repo"))
+            return propose_change(self.github, repo, self.config_path(repo),
                                   body.get("config"), body.get("summary", ""))
         raise PanelError("Not found", HTTPStatus.NOT_FOUND)
 

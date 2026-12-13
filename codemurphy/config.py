@@ -15,6 +15,9 @@ RUBRIC = {
     "edge-cases": "Empty inputs, limits, races, retries, time zones and failure paths.",
 }
 SEVERITIES = ("low", "medium", "high", "critical")
+# Where the caller workflow runs the review jobs. The settings action (settings/action.yml) maps each name to
+# fixed runner labels, so a config can only choose among these.
+RUNNERS = ("github", "vps", "vps-review")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}/[A-Za-z0-9_.-]{1,100}\Z")
 SHA = re.compile(r"[a-f0-9]{40}\Z")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -171,6 +174,10 @@ class Config:
     verify_paths: tuple[str, ...] = ()
     github_suggestions: bool = False
     python_files: tuple[str, ...] = ()
+    # Settings for the caller workflow, kept here so the panel can change them by pull request:
+    # workflow.review turns the model review on or off; workflow.runner picks where the jobs run.
+    workflow_review: bool = True
+    workflow_runner: str | None = None
 
     def excluded(self, path):
         return (sensitive_path(path) or
@@ -299,12 +306,19 @@ def load_config(raw=None):
             raw = json.loads(raw)
         except ValueError as exc:
             raise ConfigError(f"Invalid config JSON: {exc.msg if isinstance(exc, json.JSONDecodeError) else 'invalid value'}") from None
-    obj(raw, "models primary review context", "config")
+    obj(raw, "models primary review context workflow", "config")
     review = obj(raw.get("review", {}), "categories include exclude include_pr_text language instructions rules min_severity "
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
                  "max_parallel timeout structured_comments anchored_evidence verify_with verify_paths deadline max_changed_lines "
                  "skip_bots skip_label max_reviews_per_hour github_suggestions", "review")
     context = obj(raw.get("context", {}), "files linked excerpts python_files", "context")
+    workflow = obj(raw.get("workflow", {}), "review runner", "workflow")
+    workflow_review = workflow.get("review", True)
+    if type(workflow_review) is not bool:
+        raise ConfigError("workflow.review must be a boolean")
+    workflow_runner = workflow.get("runner")
+    if workflow_runner is not None and workflow_runner not in RUNNERS:
+        raise ConfigError("workflow.runner must be one of: " + ", ".join(RUNNERS))
     models = tuple(_model(x) for x in array(raw.get("models", []), "models", 8))
     ids = {m.id for m in models}
     primary = raw.get("primary", models[0].id if models else None)
@@ -384,4 +398,5 @@ def load_config(raw=None):
                   timeout=bounded("timeout", 75, 5, 300), deadline=bounded("deadline", 0, 0, 1800),
                   max_changed_lines=bounded("max_changed_lines", 0, 0, 1_000_000), skip_bots=skip_bots,
                   skip_label=skip_label, max_reviews_per_hour=bounded("max_reviews_per_hour", 0, 0, 100),
-                  files=files, linked=linked, excerpts=excerpts, python_files=python_files)
+                  files=files, linked=linked, excerpts=excerpts, python_files=python_files,
+                  workflow_review=workflow_review, workflow_runner=workflow_runner)
