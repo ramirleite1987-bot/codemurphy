@@ -1,0 +1,45 @@
+name: Release
+# Creates the tag v<version> and the GitHub release for every version in
+# pyproject.toml that does not have them yet. Runs when a version change
+# reaches main, or by hand. Idempotent: existing tags are never moved and
+# existing releases are kept.
+on:
+  push:
+    branches: [main]
+    paths:
+      - pyproject.toml
+      - codemurphy/__init__.py
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Só mostrar o plano, sem criar tags nem releases
+        type: boolean
+        default: false
+      only-head:
+        description: Só a versão atual (sem backfill das versões antigas)
+        type: boolean
+        default: false
+concurrency:
+  group: release
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: [self-hosted, vps-runner-2]
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Testes do script de release
+        run: python3 -m unittest tests.test_release_script -v
+      - name: Tags e releases
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMAND: ${{ inputs.dry-run && 'plan' || 'apply' }}
+          ONLY_HEAD: ${{ inputs.only-head && '--only-head' || '' }}
+        run: python3 scripts/release.py "$COMMAND" --ref "$GITHUB_SHA" $ONLY_HEAD
