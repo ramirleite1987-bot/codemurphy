@@ -290,7 +290,9 @@ achados nunca são enviados. `codemurphy posthog-dashboard` cria o dashboard
 de análise. Veja [telemetria](docs/telemetry.md).
 
 `codemurphy panel` serve um painel privado com essas métricas e com um editor
-de modelos que abre PRs no `.codemurphy.json`. Veja [painel](docs/panel.md).
+de modelos que abre PRs no `.codemurphy.json`. A aba Instalar coloca o
+CodeMurphy em outro repositório com um PR (workflow fixado por SHA e
+`.codemurphy.json`) e grava os secrets. Veja [painel](docs/panel.md).
 
 ### Configurações do workflow no `.codemurphy.json`
 
