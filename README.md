@@ -307,7 +307,9 @@ branch base (e o painel pode mudar por PR):
 O `runs-on` de um job é decidido antes de ele começar, por isso o runner vem
 de um job curto com a action [`settings`](settings/action.yml), que lê o
 arquivo da branch base pela API, sem checkout e só com a biblioteca padrão do
-Python. Veja o [exemplo](examples/github-review-settings.yml).
+Python. Veja o [exemplo](examples/github-review-settings.yml). Se os modelos
+ficam num arquivo separado, passe o mesmo arquivo em `config-path` para a
+action `settings` e para o job de revisão.
 
 Quando a chave de um modelo usado na execução (principal ou verificador) chega
 vazia, a Action pula a revisão com modelo, emite um aviso e termina com `0`.

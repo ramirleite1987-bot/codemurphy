@@ -88,9 +88,24 @@ class SettingsTests(unittest.TestCase):
         for bad in ({"listen": "0.0.0.0"}, {"repos": []}, {"repos": ["not a repo"]}, {"config_path": "../x"},
                     {"posthog": {"host": "http://us.posthog.com", "project_id": 1}},
                     {"posthog": {"host": "https://us.posthog.com", "project_id": "1"}},
-                    {"allowed_hosts": ["evil host"]}, {"port": 0}, {"unknown": 1}, {"dashboard_url": "http://x"}):
+                    {"allowed_hosts": ["evil host"]}, {"port": 0}, {"unknown": 1}, {"dashboard_url": "http://x"},
+                    {"config_paths": {"someone/else": ".codemurphy.json"}}, {"config_paths": {REPO: "/etc/x"}},
+                    {"config_paths": [REPO]}):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 settings(**bad)
+
+    def test_per_repository_config_path(self):
+        s = settings(config_paths={REPO: ".codemurphy.openrouter.json"})
+        github = FakeGitHub(files={".codemurphy.openrouter.json": json.dumps(CONFIG)})
+        app = panel.Panel(s, github=panel.GitHubClient("ghs_panel", github), posthog_token="")
+        self.assertEqual(app.config_path(REPO), ".codemurphy.openrouter.json")
+        self.assertEqual(app.config_path("acme/web"), ".codemurphy.json")
+        data = app.get("/api/config", {"repo": [REPO]})
+        self.assertEqual((data["path"], data["config"]), (".codemurphy.openrouter.json", CONFIG))
+        pr = app.post("/api/propose", {"repo": REPO, "config": changed(), "summary": "verifier"})
+        [put] = [c for c in github.calls if c[0] == "PUT"]
+        self.assertIn("/contents/.codemurphy.openrouter.json", put[1])
+        self.assertEqual(pr["number"], 7)
 
     def test_secrets_come_from_systemd_credentials_first(self):
         with tempfile.TemporaryDirectory() as folder:

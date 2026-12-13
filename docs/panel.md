@@ -48,10 +48,16 @@ Escolha o repositório e o período para acompanhar o mesmo projeto ao longo do 
   "allowed_hosts": ["vps01", "vps01.tailnet-xxxx.ts.net"],
   "repos": ["RLM-IT/leadman"],
   "config_path": ".codemurphy.json",
+  "config_paths": {"acme/app": ".codemurphy.openrouter.json"},
   "posthog": {"host": "https://us.posthog.com", "project_id": 12345},
   "dashboard_url": "https://us.posthog.com/project/12345/dashboard/678"
 }
 ```
+
+`config_paths` é opcional: indica, por repositório, o arquivo que a revisão
+com modelo lê quando ele não é o `config_path` padrão. É o caso de quem mantém
+os modelos num arquivo separado (por exemplo `.codemurphy.openrouter.json`) para
+a checagem de credenciais continuar com o escopo do `.codemurphy.json`.
 
 Credenciais (nunca chegam à página), lidas de credenciais do systemd
 (`LoadCredential`) ou do ambiente:
