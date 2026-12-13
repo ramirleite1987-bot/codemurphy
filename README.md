@@ -399,8 +399,8 @@ precisam bater). Quando uma mudança de versão chega na `main`, o workflow
 `Release` cria a tag `vX.Y.Z` no commit que introduziu a versão e publica a
 release no GitHub, com a mensagem do commit como notas. Ele também cria as
 tags e releases que faltarem de versões anteriores e nunca move uma tag que
-já existe. Todos os workflows deste repositório rodam no runner
-`vps-runner-2`.
+já existe. Todos os workflows deste repositório rodam no runner self-hosted
+`vps-runner-2` (`runs-on: [self-hosted, linux, x64]`); o CI não roda PRs de forks.
 
 Para rodar à mão: Actions → Release → Run workflow (`dry-run` só mostra o
 plano; `only-head` ignora as versões antigas). Localmente:
