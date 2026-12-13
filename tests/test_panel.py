@@ -29,8 +29,9 @@ def settings(**changes):
 class FakeGitHub:
     """Records the GitHub REST calls the panel makes, against one repository."""
 
-    def __init__(self, files=None, pulls=None, missing=False):
+    def __init__(self, files=None, pulls=None, missing=False, secrets=("OPENAI_API_KEY",)):
         self.calls = []
+        self.secrets = secrets
         self.files = {".codemurphy.json": json.dumps(CONFIG)} if files is None else files
         self.pulls = pulls or []
         self.missing = missing
@@ -51,6 +52,13 @@ class FakeGitHub:
             return {"sha": "f" * 40, "content": base64.b64encode(self.files[name].encode()).decode()}
         if path.startswith(f"/repos/{REPO}/pulls?"):
             return self.pulls
+        if path.startswith(f"/repos/{REPO}/actions/secrets/"):
+            if self.secrets is None:
+                raise RequestError("HTTP 403", 403)
+            name = path.rsplit("/", 1)[1]
+            if name in self.secrets:
+                return {"name": name, "created_at": "2026-12-01T00:00:00Z"}
+            raise RequestError("HTTP 404", 404)
         if path == f"/repos/{REPO}/git/ref/heads/main":
             return {"object": {"sha": "a" * 40}}
         if path == f"/repos/{REPO}/git/refs":
@@ -107,6 +115,28 @@ class ConfigChangeTests(unittest.TestCase):
         for bad in bad_cases:
             with self.subTest(bad=bad), self.assertRaises(panel.PanelError):
                 panel.validate_config(bad)
+
+    def test_workflow_settings_are_validated(self):
+        self.assertIn('"runner": "vps"', panel.validate_config({**CONFIG, "workflow": {"review": False, "runner": "vps"}}))
+        for bad in ({"runner": "my-laptop"}, {"review": "yes"}, {"labels": ["self-hosted"]}, []):
+            with self.subTest(bad=bad), self.assertRaises(panel.PanelError):
+                panel.validate_config({**CONFIG, "workflow": bad})
+
+    def test_secret_status_reads_metadata_only(self):
+        two = {"models": [*CONFIG["models"], {"id": "or", "provider": "openrouter", "model": "deepseek/x",
+                                              "api_key_env": "OPENROUTER_API_KEY"}], "primary": "main"}
+        github = FakeGitHub(secrets=("OPENAI_API_KEY",))
+        client = panel.GitHubClient("ghs_panel", github)
+        self.assertEqual(panel.secret_status(client, REPO, two), {"OPENAI_API_KEY": True, "OPENROUTER_API_KEY": False})
+        self.assertTrue(all(method == "GET" for method, _, _ in github.calls))
+        unknown = panel.secret_status(panel.GitHubClient("ghs_panel", FakeGitHub(secrets=None)), REPO, CONFIG)
+        self.assertEqual(unknown, {"OPENAI_API_KEY": None})
+        # Only names the Action exposes are looked up; a hand-edited config cannot probe other secrets.
+        odd = {"models": [{"id": "x", "model": "m", "api_key_env": "DEPLOY_KEY"}]}
+        github = FakeGitHub()
+        self.assertEqual(panel.secret_status(panel.GitHubClient("ghs_panel", github), REPO, odd), {})
+        self.assertEqual(github.calls, [])
+        self.assertEqual(panel.secret_status(panel.GitHubClient("ghs_panel", github), REPO, None), {})
 
     def test_read_repo_reports_config_and_pending_panel_prs(self):
         github = FakeGitHub(pulls=[{"number": 3, "title": "x", "html_url": "u", "head": {"ref": "codemurphy-panel/1"}},
@@ -270,6 +300,7 @@ class HTTPTests(unittest.TestCase):
         with self.server() as (port, _):
             status, _, raw = self.call(port, "GET", f"/api/config?repo={REPO}")
             self.assertEqual((status, json.loads(raw)["config"]), (200, CONFIG))
+            self.assertEqual(json.loads(raw)["secrets"], {"OPENAI_API_KEY": True})
             self.assertEqual(self.call(port, "POST", "/api/validate", {"config": CONFIG})[0], 200)
             status, _, raw = self.call(port, "POST", "/api/validate", {"config": {"models": []}})
             self.assertEqual(status, 400)

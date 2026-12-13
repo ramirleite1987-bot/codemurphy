@@ -288,6 +288,32 @@ de análise. Veja [telemetria](docs/telemetry.md).
 `codemurphy panel` serve um painel privado com essas métricas e com um editor
 de modelos que abre PRs no `.codemurphy.json`. Veja [painel](docs/panel.md).
 
+### Configurações do workflow no `.codemurphy.json`
+
+Em vez de variáveis do repositório, o workflow pode ler da configuração da
+branch base (e o painel pode mudar por PR):
+
+```json
+{"workflow": {"review": true, "runner": "vps"}}
+```
+
+- `review`: liga ou desliga a revisão com modelo. Desligada, a Action termina
+  sem chamar modelos e o resumo diz por quê. A checagem de credenciais
+  (`static-only`) continua rodando.
+- `runner`: `github` (`ubuntu-latest`), `vps` (`self-hosted, linux, x64, vps`)
+  ou `vps-review` (`self-hosted, linux, x64, vps-review`). Só esses nomes são
+  aceitos, então um PR na configuração não escolhe outro runner.
+
+O `runs-on` de um job é decidido antes de ele começar, por isso o runner vem
+de um job curto com a action [`settings`](settings/action.yml), que lê o
+arquivo da branch base pela API, sem checkout e só com a biblioteca padrão do
+Python. Veja o [exemplo](examples/github-review-settings.yml).
+
+Quando a chave de um modelo usado na execução (principal ou verificador) chega
+vazia, a Action pula a revisão com modelo, emite um aviso e termina com `0`.
+Assim o workflow não precisa de uma variável para "ligar" o job: basta
+cadastrar o secret.
+
 ## Comparar Socket e OSV offline
 
 `codemurphy dependencies` compara as versões novas ou alteradas no lockfile

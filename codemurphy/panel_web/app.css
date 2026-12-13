@@ -38,3 +38,7 @@ textarea { width: 100%; font-family: ui-monospace, Menlo, monospace; font-size: 
 .actions { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; } .actions input { flex: 1; min-width: 240px; }
 .pending { background: var(--card); border: 1px solid var(--accent); border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; }
 details { margin-top: 12px; } summary { cursor: pointer; color: var(--muted); }
+label.check { flex-direction: row; align-items: center; gap: 8px; }
+.secret { margin: 4px 0; font-size: 13px; }
+.secret.ok { color: var(--good); }
+.secret.error { color: var(--bad); }

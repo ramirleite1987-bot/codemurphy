@@ -22,7 +22,7 @@ import sys
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import __version__
-from .config import BASE_CONFIG_KEY_ENVS, REPO, ConfigError, load_config, repo_name, safe_path
+from .config import BASE_CONFIG_KEY_ENVS, REPO, RUNNERS, ConfigError, load_config, repo_name, safe_path
 from .http import RequestError, json_request
 from .redact import redact
 
@@ -174,6 +174,25 @@ def read_repo(github, repo, path):
             "pending": pending}
 
 
+def secret_status(github, repo, config):
+    """Whether each Actions secret the configured models need exists (True/False), or None when unknown.
+
+    Only the secret's metadata is read (the token needs the Secrets read permission); values never leave GitHub.
+    The workflows name each secret after the variable the model reads, as the Action inputs do.
+    """
+    models = (config or {}).get("models") if isinstance(config, dict) else None
+    names = sorted({m.get("api_key_env") for m in models or [] if isinstance(m, dict)
+                    and m.get("api_key_env") in BASE_CONFIG_KEY_ENVS and m.get("api_key_env")})
+    status = {}
+    for name in names:
+        try:
+            github.call(f"/repos/{repo}/actions/secrets/{name}")
+            status[name] = True
+        except PanelError as exc:
+            status[name] = False if exc.status == HTTPStatus.NOT_FOUND else None
+    return status
+
+
 def propose_change(github, repo, path, config, summary="", now=None):
     content = validate_config(config)
     current = read_repo(github, repo, path)
@@ -297,12 +316,15 @@ class Panel:
 
     def get(self, path, query):
         if path == "/api/state":
-            return {"version": __version__, "repos": self.settings["repos"],
+            return {"version": __version__, "repos": self.settings["repos"], "runners": list(RUNNERS),
                     "config_path": self.settings["config_path"], "dashboard_url": self.settings["dashboard_url"],
                     "metrics": bool(self.settings["posthog"] and self.posthog_token),
                     "github": bool(self.github.token)}
         if path == "/api/config":
-            return read_repo(self.github, self.repo((query.get("repo") or [""])[0]), self.settings["config_path"])
+            repo = self.repo((query.get("repo") or [""])[0])
+            data = read_repo(self.github, repo, self.settings["config_path"])
+            data["secrets"] = secret_status(self.github, repo, data["config"])
+            return data
         if path == "/api/metrics":
             try:
                 days = int((query.get("days") or ["30"])[0])

@@ -203,10 +203,27 @@ function modelCard(model, index) {
     } }, "Remover"));
 }
 
+const RUNNER_LABELS = { "": "padrão do workflow", github: "GitHub (ubuntu-latest)",
+  vps: "VPS (runners compartilhados)", "vps-review": "VPS (vaga dedicada à revisão)" };
+
+function renderSecrets() {
+  const entries = Object.entries(state.secrets || {});
+  $("secrets").replaceChildren(...entries.map(([name, ok]) => el("div", { class: `secret ${ok === true ? "ok" : ok === false ? "error" : ""}` },
+    el("code", {}, name), ": ",
+    ok === true ? "cadastrada nos secrets do repositório."
+      : ok === false ? "falta cadastrar em Settings > Secrets and variables > Actions. Sem ela, a revisão com modelo é pulada."
+        : "não consegui conferir (o token do painel precisa da permissão Secrets: read).")));
+}
+
 function render() {
   const config = state.config;
   config.models = Array.isArray(config.models) ? config.models : [];
   config.review = config.review && typeof config.review === "object" ? config.review : {};
+  const workflow = config.workflow && typeof config.workflow === "object" ? config.workflow : {};
+  $("wf-review").checked = workflow.review !== false;
+  options($("wf-runner"), ["", ...(state.info?.runners || Object.keys(RUNNER_LABELS).filter(Boolean))],
+    workflow.runner || "", RUNNER_LABELS);
+  renderSecrets();
   $("models").replaceChildren(...config.models.map(modelCard));
   const ids = config.models.map((m) => m.id);
   options($("primary"), ids, config.primary || ids[0]);
@@ -224,7 +241,16 @@ function sync(rerender = true) {
   status("result", "");
 }
 
+function setWorkflow(key, value) {
+  const workflow = state.config.workflow && typeof state.config.workflow === "object" ? state.config.workflow : {};
+  if (value === undefined) delete workflow[key]; else workflow[key] = value;
+  if (Object.keys(workflow).length) state.config.workflow = workflow; else delete state.config.workflow;
+  sync(false);
+}
+
 function bindReviewFields() {
+  $("wf-review").addEventListener("change", (e) => setWorkflow("review", e.target.checked));
+  $("wf-runner").addEventListener("change", (e) => setWorkflow("runner", e.target.value || undefined));
   $("primary").addEventListener("change", (e) => { state.config.primary = e.target.value; sync(); });
   $("verify").addEventListener("change", (e) => {
     if (e.target.value) state.config.review.verify_with = e.target.value; else delete state.config.review.verify_with;
@@ -294,6 +320,7 @@ async function loadConfig(clearResult = true) {
     $("pending").replaceChildren(...data.pending.map((p) => el("div", { class: "pending" }, "PR aberto pelo painel: ",
       el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, `#${p.number} ${p.title}`))));
     if (data.error) throw new Error(data.error);
+    state.secrets = data.secrets || {};
     state.config = data.config || { models: [], review: {} };
     state.loaded = JSON.stringify(state.config);
     render();

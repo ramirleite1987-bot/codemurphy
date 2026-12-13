@@ -306,7 +306,7 @@ class FormalReviewTests(TestCase):
                 provider = review_provider(1, confirm=False, severity="critical", confidence=.69)
                 def review(*args, **kwargs):
                     return run_review(*args, provider=provider, **kwargs)
-                with patch.dict("os.environ", {"CODEMURPHY_GITHUB_TOKEN": "fixture"}, clear=True), \
+                with patch.dict("os.environ", {"CODEMURPHY_GITHUB_TOKEN": "fixture", "OPENAI_API_KEY": "fixture"}, clear=True), \
                      patch("codemurphy.cli.GitHub", return_value=api), \
                      patch("codemurphy.cli.run_review", side_effect=review), redirect_stdout(output):
                     code = main(["github", "--repo", REPO, "--pr", "5", "--use-base-config",
@@ -491,7 +491,7 @@ class FormalReviewTests(TestCase):
                 output = StringIO()
                 def review(*args, **kwargs):
                     return run_review(*args, **kwargs, provider=review_provider(1))
-                with patch.dict("os.environ", {"CODEMURPHY_GITHUB_TOKEN": "fixture"}), \
+                with patch.dict("os.environ", {"CODEMURPHY_GITHUB_TOKEN": "fixture", "OPENAI_API_KEY": "fixture"}), \
                      patch("codemurphy.cli.GitHub", return_value=api), \
                      patch("codemurphy.cli.run_review", side_effect=review), redirect_stdout(output):
                     code = main(["github", "--repo", REPO, "--pr", "5", "--config", str(config),

@@ -54,6 +54,18 @@ def _requires_models(config, args):
         raise ConfigError("No models configured; set up a trusted config or use --static-only")
 
 
+def _missing_keys(config, mode):
+    """Credential variables the models of this run need but the caller left empty."""
+    ids = {m.id for m in config.models} if mode == "compare" else {config.primary, config.verify_with}
+    return sorted({m.api_key_env for m in config.models
+                   if m.id in ids and m.api_key_env and not (os.getenv(m.api_key_env) or "").strip()})
+
+
+def _warn(message):
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        print(f"::warning title=CodeMurphy::{message}", file=sys.stderr)
+
+
 def _review_token():
     return (os.getenv("CODEMURPHY_GITHUB_TOKEN") or os.getenv("GITHUB_TOKEN") or
             os.getenv("GH_TOKEN"))
@@ -161,6 +173,15 @@ def _github(args):
     def skip(reason):
         _emit({"schema": 1, "skipped": reason, "review_mode": args.review_mode}, args)
         return 0
+    if not args.static_only:
+        if not config.workflow_review:
+            return skip("The model review is turned off in the CodeMurphy settings (workflow.review)")
+        missing = _missing_keys(config, args.mode)
+        if missing:
+            reason = (f"The {', '.join(missing)} secret is empty, so the model review was skipped. "
+                      "Add it in Settings > Secrets and variables > Actions")
+            _warn(reason)
+            return skip(reason)
     if config.skip_bots and pr.author_is_bot:
         return skip("The PR was opened by a bot account and review.skip_bots is on")
     if config.skip_label and any(x.casefold() == config.skip_label.casefold() for x in pr.labels):
