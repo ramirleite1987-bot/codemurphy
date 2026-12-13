@@ -42,3 +42,25 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 .secret { margin: 4px 0; font-size: 13px; }
 .secret.ok { color: var(--good); }
 .secret.error { color: var(--bad); }
+.steps { display: flex; gap: 6px; padding: 0; margin: 16px 0; list-style: none; flex-wrap: wrap; counter-reset: step; }
+.steps li { counter-increment: step; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted);
+  background: var(--card); font-size: 13px; }
+.steps li::before { content: counter(step) ". "; }
+.steps li.active { border-color: var(--accent); color: var(--fg); font-weight: 600; }
+.steps li.done { color: var(--good); border-color: var(--good); }
+.repo-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; max-height: 360px;
+  overflow-y: auto; margin: 12px 0; }
+.repo { text-align: left; display: flex; flex-direction: column; gap: 2px; }
+.repo small { color: var(--muted); }
+.repo.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.choice { flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px;
+  cursor: pointer; }
+.choice:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.choice span { color: var(--muted); font-size: 13px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 12px 0; }
+.card ul { margin: 6px 0 0; padding-left: 20px; }
+pre.code { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; overflow: auto;
+  font: 12px/1.5 ui-monospace, Menlo, monospace; max-height: 420px; }
+.choice input { align-self: flex-start; margin: 0 0 4px; }
+.card ol { margin: 6px 0 0; padding-left: 20px; }
