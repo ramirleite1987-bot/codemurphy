@@ -215,6 +215,54 @@ function renderSecrets() {
         : "não consegui conferir (o token do painel precisa da permissão Secrets: read).")));
 }
 
+const APPROVAL_DEFAULTS = { min_score: 80, penalties: { low: 2, medium: 10, high: 30, critical: 100 },
+  require_addressed: true, human_threads: true, check_threads: true, require_verifier: true };
+const SEVERITY_KEYS = ["low", "medium", "high", "critical"];
+const APPROVAL_FLAGS = { "ap-addressed": "require_addressed", "ap-human": "human_threads",
+  "ap-check": "check_threads", "ap-verifier": "require_verifier" };
+
+function approvalValue(policy, key) {
+  return policy[key] ?? APPROVAL_DEFAULTS[key];
+}
+
+function penalty(policy, severity) {
+  return (policy.penalties || {})[severity] ?? APPROVAL_DEFAULTS.penalties[severity];
+}
+
+function approvalPreview(policy) {
+  const min = approvalValue(policy, "min_score");
+  const parts = ["medium", "high"].map((severity) => {
+    const score = Math.max(0, 100 - penalty(policy, severity));
+    return `1 achado ${severity} → ${score} (${score >= min ? "aprova" : "solicita alterações"})`;
+  });
+  return `Exemplos: sem achados → 100; ${parts.join("; ")}.`;
+}
+
+function renderIdentity() {
+  const identity = state.identity || {};
+  const ready = identity.private_key === true && identity.client_id === true;
+  const unknown = identity.private_key == null || identity.client_id == null;
+  const text = ready ? "Revisões publicadas como codemurphy[bot] (GitHub App configurado neste repositório)."
+    : unknown ? "Não consegui conferir o GitHub App (o token do painel precisa de Secrets e Variables: read)."
+      : "GitHub App não configurado: as revisões aparecem como github-actions[bot] e o veredito formal não é publicado. "
+        + "Cadastre o segredo CODEMURPHY_APP_PRIVATE_KEY e a variável CODEMURPHY_APP_CLIENT_ID (docs/github-app.md).";
+  $("identity").replaceChildren(el("div", { class: `secret ${ready ? "ok" : unknown ? "" : "error"}` }, text));
+}
+
+function renderApproval(config) {
+  const workflow = config.workflow && typeof config.workflow === "object" ? config.workflow : {};
+  $("wf-publish").checked = workflow.publish === true;
+  $("wf-mode").value = workflow.review_mode || "comment";
+  const policy = config.review.approval && typeof config.review.approval === "object" ? config.review.approval : null;
+  $("ap-on").checked = !!policy;
+  $("approval").hidden = !policy;
+  if (!policy) return;
+  $("ap-min").value = approvalValue(policy, "min_score");
+  for (const severity of SEVERITY_KEYS) $(`ap-${severity}`).value = penalty(policy, severity);
+  for (const [id, key] of Object.entries(APPROVAL_FLAGS)) $(id).checked = approvalValue(policy, key);
+  $("ap-preview").textContent = approvalPreview(policy);
+}
+
 function render() {
   const config = state.config;
   config.models = Array.isArray(config.models) ? config.models : [];
@@ -224,6 +272,8 @@ function render() {
   options($("wf-runner"), ["", ...(state.info?.runners || Object.keys(RUNNER_LABELS).filter(Boolean))],
     workflow.runner || "", RUNNER_LABELS);
   renderSecrets();
+  renderIdentity();
+  renderApproval(config);
   $("models").replaceChildren(...config.models.map(modelCard));
   const ids = config.models.map((m) => m.id);
   options($("primary"), ids, config.primary || ids[0]);
@@ -248,7 +298,43 @@ function setWorkflow(key, value) {
   sync(false);
 }
 
+function setApproval(update) {
+  const review = state.config.review;
+  const policy = review.approval && typeof review.approval === "object" ? review.approval : {};
+  update(policy);
+  if (policy.penalties && !Object.keys(policy.penalties).length) delete policy.penalties;
+  review.approval = policy;
+  $("ap-preview").textContent = approvalPreview(policy);
+  sync(false);
+}
+
+function bindApprovalFields() {
+  $("wf-publish").addEventListener("change", (e) => setWorkflow("publish", e.target.checked || undefined));
+  $("wf-mode").addEventListener("change", (e) =>
+    setWorkflow("review_mode", e.target.value === "comment" ? undefined : e.target.value));
+  $("ap-on").addEventListener("change", (e) => {
+    if (e.target.checked) state.config.review.approval = { min_score: APPROVAL_DEFAULTS.min_score };
+    else delete state.config.review.approval;
+    sync();
+  });
+  $("ap-min").addEventListener("input", (e) => setApproval((p) => {
+    if (e.target.value === "") delete p.min_score; else p.min_score = Number(e.target.value);
+  }));
+  for (const severity of SEVERITY_KEYS) {
+    $(`ap-${severity}`).addEventListener("input", (e) => setApproval((p) => {
+      p.penalties = p.penalties || {};
+      if (e.target.value === "") delete p.penalties[severity]; else p.penalties[severity] = Number(e.target.value);
+    }));
+  }
+  for (const [id, key] of Object.entries(APPROVAL_FLAGS)) {
+    $(id).addEventListener("change", (e) => setApproval((p) => {
+      if (e.target.checked === APPROVAL_DEFAULTS[key]) delete p[key]; else p[key] = e.target.checked;
+    }));
+  }
+}
+
 function bindReviewFields() {
+  bindApprovalFields();
   $("wf-review").addEventListener("change", (e) => setWorkflow("review", e.target.checked));
   $("wf-runner").addEventListener("change", (e) => setWorkflow("runner", e.target.value || undefined));
   $("primary").addEventListener("change", (e) => { state.config.primary = e.target.value; sync(); });
@@ -321,6 +407,7 @@ async function loadConfig(clearResult = true) {
       el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, `#${p.number} ${p.title}`))));
     if (data.error) throw new Error(data.error);
     state.secrets = data.secrets || {};
+    state.identity = data.identity || {};
     state.config = data.config || { models: [], review: {} };
     state.loaded = JSON.stringify(state.config);
     render();

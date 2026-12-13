@@ -201,6 +201,25 @@ def secret_status(github, repo, config):
     return status
 
 
+APP_SECRET, APP_VARIABLE = "CODEMURPHY_APP_PRIVATE_KEY", "CODEMURPHY_APP_CLIENT_ID"
+
+
+def app_identity(github, repo):
+    """Whether the GitHub App settings that make reviews appear as codemurphy[bot] exist (True/False/None).
+
+    Metadata only: the secret's value never leaves GitHub, and the variable's value is not returned.
+    """
+    status = {}
+    for key, path in (("private_key", f"/repos/{repo}/actions/secrets/{APP_SECRET}"),
+                      ("client_id", f"/repos/{repo}/actions/variables/{APP_VARIABLE}")):
+        try:
+            github.call(path)
+            status[key] = True
+        except PanelError as exc:
+            status[key] = False if exc.status == HTTPStatus.NOT_FOUND else None
+    return status
+
+
 def propose_change(github, repo, path, config, summary="", now=None):
     content = validate_config(config)
     current = read_repo(github, repo, path)
@@ -336,6 +355,7 @@ class Panel:
             repo = self.repo((query.get("repo") or [""])[0])
             data = read_repo(self.github, repo, self.config_path(repo))
             data["secrets"] = secret_status(self.github, repo, data["config"])
+            data["identity"] = app_identity(self.github, repo)
             return data
         if path == "/api/metrics":
             try:

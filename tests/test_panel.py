@@ -59,6 +59,13 @@ class FakeGitHub:
             if name in self.secrets:
                 return {"name": name, "created_at": "2026-12-01T00:00:00Z"}
             raise RequestError("HTTP 404", 404)
+        if path.startswith(f"/repos/{REPO}/actions/variables/"):
+            if self.secrets is None:
+                raise RequestError("HTTP 403", 403)
+            name = path.rsplit("/", 1)[1]
+            if name in self.secrets:
+                return {"name": name, "value": "Iv1.client"}
+            raise RequestError("HTTP 404", 404)
         if path == f"/repos/{REPO}/git/ref/heads/main":
             return {"object": {"sha": "a" * 40}}
         if path == f"/repos/{REPO}/git/refs":
@@ -136,6 +143,13 @@ class ConfigChangeTests(unittest.TestCase):
         for bad in ({"runner": "my-laptop"}, {"review": "yes"}, {"labels": ["self-hosted"]}, []):
             with self.subTest(bad=bad), self.assertRaises(panel.PanelError):
                 panel.validate_config({**CONFIG, "workflow": bad})
+
+    def test_app_identity_reports_presence_only(self):
+        github = FakeGitHub(secrets=(panel.APP_SECRET, panel.APP_VARIABLE))
+        client = panel.GitHubClient("ghs_panel", github)
+        self.assertEqual(panel.app_identity(client, REPO), {"private_key": True, "client_id": True})
+        unknown = panel.app_identity(panel.GitHubClient("ghs_panel", FakeGitHub(secrets=None)), REPO)
+        self.assertEqual(unknown, {"private_key": None, "client_id": None})
 
     def test_secret_status_reads_metadata_only(self):
         two = {"models": [*CONFIG["models"], {"id": "or", "provider": "openrouter", "model": "deepseek/x",
@@ -316,6 +330,8 @@ class HTTPTests(unittest.TestCase):
             status, _, raw = self.call(port, "GET", f"/api/config?repo={REPO}")
             self.assertEqual((status, json.loads(raw)["config"]), (200, CONFIG))
             self.assertEqual(json.loads(raw)["secrets"], {"OPENAI_API_KEY": True})
+            self.assertEqual(json.loads(raw)["identity"], {"private_key": False, "client_id": False})
+            self.assertNotIn("Iv1.client", raw.decode() if isinstance(raw, bytes) else raw)
             self.assertEqual(self.call(port, "POST", "/api/validate", {"config": CONFIG})[0], 200)
             status, _, raw = self.call(port, "POST", "/api/validate", {"config": {"models": []}})
             self.assertEqual(status, 400)

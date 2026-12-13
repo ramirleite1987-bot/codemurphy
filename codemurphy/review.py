@@ -162,7 +162,8 @@ def config_fingerprint(config):
     if not config.anchored_evidence:
         del data["anchored_evidence"]
     # When and whether a PR is reviewed does not change what a review is.
-    for field in ("max_changed_lines", "skip_bots", "skip_label", "max_reviews_per_hour", "approval"):
+    for field in ("max_changed_lines", "skip_bots", "skip_label", "max_reviews_per_hour", "approval",
+                  "workflow_publish", "workflow_review_mode"):
         del data[field]
     if not config.deadline:
         del data["deadline"]

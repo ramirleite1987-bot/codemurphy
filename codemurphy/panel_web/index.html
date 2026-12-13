@@ -50,6 +50,37 @@
           <label>Onde os jobs rodam <select id="wf-runner"></select></label>
         </div>
         <div id="secrets"></div>
+        <h2>Publicação e identidade</h2>
+        <p class="hint">Em observação nada é postado na PR; o resumo da execução mostra o que o CodeMurphy faria.</p>
+        <div class="grid">
+          <label class="check"><input id="wf-publish" type="checkbox"> Publicar a revisão na PR</label>
+          <label>Tipo de revisão
+            <select id="wf-mode">
+              <option value="comment">Comentários (sem veredito)</option>
+              <option value="approve-reject">Aprovar ou solicitar alterações</option>
+            </select>
+          </label>
+        </div>
+        <div id="identity"></div>
+        <h2>Aprovação por score</h2>
+        <p class="hint">Vale no tipo “Aprovar ou solicitar alterações”. O score começa em 100 e cada achado publicável tira os pontos da sua severidade.</p>
+        <label class="check"><input id="ap-on" type="checkbox"> Decidir pelo score (desligado: qualquer achado solicita alterações)</label>
+        <div id="approval" hidden>
+          <div class="grid">
+            <label>Score mínimo para aprovar <input id="ap-min" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado low <input id="ap-low" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado medium <input id="ap-medium" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado high <input id="ap-high" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado critical <input id="ap-critical" type="number" min="0" max="100" step="1"></label>
+          </div>
+          <div class="grid">
+            <label class="check"><input id="ap-addressed" type="checkbox"> Exigir comentários anteriores tratados</label>
+            <label class="check"><input id="ap-human" type="checkbox"> Incluir comentários de revisores humanos</label>
+            <label class="check"><input id="ap-check" type="checkbox"> Reler respostas aos comentários do CodeMurphy com o modelo</label>
+            <label class="check"><input id="ap-verifier" type="checkbox"> Exigir o verificador (segunda opinião) para o veredito</label>
+          </div>
+          <p id="ap-preview" class="hint"></p>
+        </div>
         <h2>Modelos</h2>
         <p class="hint">As chaves continuam nos secrets do GitHub (o painel nunca vê o valor). Aqui você escolhe só qual variável cada modelo usa.</p>
         <div id="models"></div>

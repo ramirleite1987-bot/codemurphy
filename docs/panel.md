@@ -10,7 +10,16 @@
   desligada e onde os jobs rodam (GitHub, VPS ou a vaga da VPS dedicada à
   revisão). Ela também mostra se o secret de cada chave usada pelos modelos
   existe no repositório. O painel lê só os metadados do secret, nunca o valor;
-  as chaves continuam nos secrets do GitHub. Os demais campos:
+  as chaves continuam nos secrets do GitHub. A seção **Publicação e
+  identidade** liga a publicação na PR (`workflow.publish`; desligada é
+  observação) e escolhe comentários ou veredito (`workflow.review_mode`), e
+  mostra se o GitHub App que publica como `codemurphy[bot]` está configurado
+  no repositório (segredo `CODEMURPHY_APP_PRIVATE_KEY` e variável
+  `CODEMURPHY_APP_CLIENT_ID`, só metadados). A seção **Aprovação por score**
+  edita `review.approval`: score mínimo, pontos por severidade e as regras
+  sobre comentários anteriores e o verificador (veja
+  [aprovação por score](review-modes.md#aprovação-por-score-reviewapproval)).
+  Os demais campos:
   (modelos, provedor, raciocínio, tokens, preços, modelo principal,
   verificador, severidade, confiança, comentários e idioma, ou o JSON
   completo). Ao salvar, o painel valida com as mesmas regras da Action e abre
@@ -73,8 +82,14 @@ Métricas avisa que não está configurada.
 ## Execução sem variáveis do repositório
 
 Para a seção Execução ter efeito, o workflow do repositório precisa ler
-`workflow.runner` e `workflow.review` da configuração, e não de `vars.*`. O
+`workflow.runner`, `workflow.review`, `workflow.publish` e
+`workflow.review_mode` da configuração, e não de `vars.*`. O
 [exemplo](../examples/github-review-settings.yml) mostra o formato: um job
-`settings` decide o runner e se a revisão com modelo roda; os jobs seguintes
-usam `fromJSON(needs.settings.outputs.runs-on)`. Uma mudança no painel abre um
+`settings` decide o runner, se a revisão com modelo roda, se publica e o tipo
+de revisão; os jobs seguintes usam `fromJSON(needs.settings.outputs.runs-on)`,
+`needs.settings.outputs.publish` e `needs.settings.outputs.review-mode`. Com o
+GitHub App configurado, o exemplo publica como `codemurphy[bot]`; sem ele,
+publica comentários como `github-actions[bot]`, e o veredito formal falha
+com um aviso pedindo o App. O token do painel precisa de **Secrets: read** e
+**Variables: read** para mostrar o status das chaves e do App. Uma mudança no painel abre um
 PR e vale depois do merge.
