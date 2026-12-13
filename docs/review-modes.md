@@ -65,6 +65,11 @@ as conversas, o veredito é suspenso (sem aprovar e sem pedir mudanças).
 Com pendências e nenhum achado novo, a solicitação de alterações lista os
 comentários pendentes com o link de cada um.
 
+Com `review.approval`, arquivos deixados de fora por `review.include` ou
+`review.exclude` (testes, documentação, imagens) não suspendem o veredito:
+o score vale para o que o projeto escolheu revisar. Diff parcial ou arquivo
+sem texto revisável continuam suspendendo.
+
 `require_verifier: false` permite o veredito com um único modelo, sem
 `review.verify_with`. Se `verify_with` estiver configurado, o verificador
 continua obrigatório. As demais exigências do modo formal (cobertura

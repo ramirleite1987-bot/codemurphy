@@ -266,6 +266,27 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((code, posted), (2, []))
         self.assertIn("could not be read", report["publication"])
 
+    def test_files_excluded_by_policy_do_not_block_a_scored_verdict(self):
+        policy = json.loads(json.dumps(SINGLE))
+        policy["review"]["exclude"] = ["docs/**"]
+        api_files = [changed(), changed("docs/readme.md")]
+        api = ThreadApi({PREFIX: pull(count=2), compare_path(BASE): comparison(BASE, api_files),
+                         PREFIX + "/reviews?per_page=100&page=1": []})
+        api.blob = lambda *args, **kwargs: json.dumps(policy).encode()
+        out = StringIO()
+        with patch.dict("os.environ", {"CODEMURPHY_GITHUB_TOKEN": "fixture", "OPENAI_API_KEY": "fixture"}, clear=True), \
+             patch("codemurphy.cli.GitHub", return_value=api), \
+             patch("codemurphy.cli.run_review", side_effect=lambda *a, **k: run_review(
+                 *a, provider=lambda *x: Reply('{"findings": []}', 1, 1), **k)), redirect_stdout(out):
+            code = main(["github", "--repo", REPO, "--pr", "5", "--use-base-config", "--trusted-base", "main",
+                         "--publisher-login", PUBLISHER, "--format", "json", "--publish", "--review-mode",
+                         "approve-reject"])
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["coverage"]["excluded_files"], 1)
+        [review] = [b for p, b in api.calls if p == PREFIX + "/reviews"]
+        self.assertEqual((code, review["event"]), (0, "APPROVE"))
+        # Without review.approval the legacy rule still withholds (test_github covers it).
+
     def test_verifier_stays_required_unless_turned_off(self):
         strict = json.loads(json.dumps(SINGLE))
         strict["review"]["approval"]["require_verifier"] = True

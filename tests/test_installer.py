@@ -3,7 +3,7 @@ from http import HTTPStatus
 import json
 import unittest
 
-from codemurphy import installer, panel, sealedbox
+from codemurphy import __version__, installer, panel, sealedbox
 from codemurphy.config import load_config
 from codemurphy.http import RequestError
 
@@ -375,7 +375,7 @@ class PanelInstallTests(unittest.TestCase):
         p = self.make(Fake(tags=[]))
         data = p.get("/api/install/inspect", {"repo": [REPO]})
         self.assertIsNone(data["release"])
-        self.assertIn("v0.9.0", data["release_error"])
+        self.assertIn("v" + __version__, data["release_error"])
 
     def test_invalid_options_are_a_bad_request(self):
         p = self.make(Fake())

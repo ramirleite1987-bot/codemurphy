@@ -472,7 +472,10 @@ def _require_formal_review(pull, report, config, scope):
     if not single and (not config.verify_with or verification.get("reviewer") != config.verify_with):
         raise PublicationWithheld("A formal review requires a second reviewer (review.verify_with)")
     coverage = report["coverage"]
-    if coverage["partial"] or coverage["excluded_files"] or coverage["unreviewable_files"]:
+    # With review.approval, files left out by the project's include/exclude policy do not block the verdict:
+    # the score covers what the project chose to review. Partial or unreadable diffs still do.
+    excluded = coverage["excluded_files"] and config.approval is None
+    if coverage["partial"] or excluded or coverage["unreviewable_files"]:
         raise PublicationWithheld("Diff coverage is incomplete, excluded, or unavailable")
     primary = report["models"].get(config.primary)
     if not primary or not primary["requests"]:
