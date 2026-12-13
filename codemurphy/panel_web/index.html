@@ -13,6 +13,7 @@
     <nav>
       <button type="button" data-tab="metrics" class="active">Métricas</button>
       <button type="button" data-tab="models">Modelos</button>
+      <button type="button" data-tab="install">Instalar</button>
       <a id="dashboard-link" hidden target="_blank" rel="noopener noreferrer">Dashboard no PostHog ↗</a>
     </nav>
   </header>
@@ -50,6 +51,37 @@
           <label>Onde os jobs rodam <select id="wf-runner"></select></label>
         </div>
         <div id="secrets"></div>
+        <h2>Publicação e identidade</h2>
+        <p class="hint">Em observação nada é postado na PR; o resumo da execução mostra o que o CodeMurphy faria.</p>
+        <div class="grid">
+          <label class="check"><input id="wf-publish" type="checkbox"> Publicar a revisão na PR</label>
+          <label>Tipo de revisão
+            <select id="wf-mode">
+              <option value="comment">Comentários (sem veredito)</option>
+              <option value="approve-reject">Aprovar ou solicitar alterações</option>
+            </select>
+          </label>
+        </div>
+        <div id="identity"></div>
+        <h2>Aprovação por score</h2>
+        <p class="hint">Vale no tipo “Aprovar ou solicitar alterações”. O score começa em 100 e cada achado publicável tira os pontos da sua severidade.</p>
+        <label class="check"><input id="ap-on" type="checkbox"> Decidir pelo score (desligado: qualquer achado solicita alterações)</label>
+        <div id="approval" hidden>
+          <div class="grid">
+            <label>Score mínimo para aprovar <input id="ap-min" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado low <input id="ap-low" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado medium <input id="ap-medium" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado high <input id="ap-high" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado critical <input id="ap-critical" type="number" min="0" max="100" step="1"></label>
+          </div>
+          <div class="grid">
+            <label class="check"><input id="ap-addressed" type="checkbox"> Exigir comentários anteriores tratados</label>
+            <label class="check"><input id="ap-human" type="checkbox"> Incluir comentários de revisores humanos</label>
+            <label class="check"><input id="ap-check" type="checkbox"> Reler respostas aos comentários do CodeMurphy com o modelo</label>
+            <label class="check"><input id="ap-verifier" type="checkbox"> Exigir o verificador (segunda opinião) para o veredito</label>
+          </div>
+          <p id="ap-preview" class="hint"></p>
+        </div>
         <h2>Modelos</h2>
         <p class="hint">As chaves continuam nos secrets do GitHub (o painel nunca vê o valor). Aqui você escolhe só qual variável cada modelo usa.</p>
         <div id="models"></div>
@@ -76,6 +108,96 @@
         </div>
         <p id="result" class="status"></p>
       </div>
+    </section>
+
+    <section id="tab-install" hidden>
+      <p class="hint">Instala o CodeMurphy em um repositório com um único PR: o workflow (Action fixada por SHA) e o
+        <code>.codemurphy.json</code>. Os secrets que você informar são criptografados no servidor e gravados direto no
+        GitHub; o painel não guarda nem mostra os valores.</p>
+      <ol class="steps" id="w-steps">
+        <li data-step="0" class="active">Repositório</li><li data-step="1">Modelo</li><li data-step="2">Publicação</li>
+        <li data-step="3">Identidade e métricas</li><li data-step="4">Revisar e abrir PR</li>
+      </ol>
+
+      <div class="wstep" data-step="0">
+        <div class="toolbar">
+          <label>Buscar <input id="w-filter" type="search" placeholder="owner/nome" autocomplete="off"></label>
+          <button type="button" id="w-reload">Recarregar lista</button>
+        </div>
+        <p id="w-repos-status" class="status"></p>
+        <div id="w-repos" class="repo-list"></div>
+        <div id="w-inspect"></div>
+      </div>
+
+      <div class="wstep" data-step="1" hidden>
+        <h2>Modelo principal</h2>
+        <div class="grid">
+          <label>Ponto de partida <select id="w-preset"></select></label>
+          <label>Provedor <select id="w-provider"></select></label>
+          <label>Modelo <input id="w-model" type="text" maxlength="180" autocomplete="off"></label>
+        </div>
+        <h2>Verificador (segunda opinião, opcional)</h2>
+        <div class="grid">
+          <label>Verificador <select id="w-verifier"></select></label>
+        </div>
+        <h2>Chaves dos provedores</h2>
+        <p class="hint">Deixe em branco para manter a chave que já está no repositório ou cadastrar depois.</p>
+        <div id="w-keys" class="grid"></div>
+      </div>
+
+      <div class="wstep" data-step="2" hidden>
+        <h2>O que o CodeMurphy faz na PR</h2>
+        <div class="choices" id="w-publish">
+          <label class="choice"><input type="radio" name="w-publish" value="observe" checked>
+            <b>Observação</b><span>Não posta nada; o resumo da execução mostra o que ele faria. Bom para começar.</span></label>
+          <label class="choice"><input type="radio" name="w-publish" value="comment">
+            <b>Comentar</b><span>Publica os achados como comentários de revisão, sem veredito.</span></label>
+          <label class="choice"><input type="radio" name="w-publish" value="approve-reject">
+            <b>Aprovar ou solicitar alterações</b><span>Veredito formal pelo score. Exige o GitHub App.</span></label>
+        </div>
+        <div class="grid">
+          <label class="check"><input id="w-approval" type="checkbox" checked> Decidir pelo score</label>
+          <label>Score mínimo para aprovar <input id="w-score" type="number" min="0" max="100" step="1" value="80"></label>
+          <label>Severidade mínima
+            <select id="w-severity"><option>low</option><option selected>medium</option><option>high</option><option>critical</option></select>
+          </label>
+          <label>Onde os jobs rodam <select id="w-runner"></select></label>
+          <label>Idioma dos comentários <input id="w-language" type="text" maxlength="80" value="Português do Brasil"></label>
+        </div>
+      </div>
+
+      <div class="wstep" data-step="3" hidden>
+        <h2>GitHub App (publicar como codemurphy[bot])</h2>
+        <div id="w-app"></div>
+        <label class="check"><input id="w-copy-app" type="checkbox" checked> Gravar o segredo e a variável do App neste repositório</label>
+        <h2>Métricas (PostHog)</h2>
+        <p class="hint">Opt-in: envia só tempos, tokens, custo e contagens, nunca código. Alimenta a aba Métricas.</p>
+        <label class="check"><input id="w-telemetry" type="checkbox"> Enviar métricas ao PostHog</label>
+        <div class="grid" id="w-telemetry-fields" hidden>
+          <label>Host de ingestão <input id="w-posthog-host" type="url" maxlength="200"></label>
+          <label>Project API key (phc_…) <input id="w-posthog-key" type="password" autocomplete="off" maxlength="200"></label>
+        </div>
+        <p id="w-posthog-hint" class="hint"></p>
+      </div>
+
+      <div class="wstep" data-step="4" hidden>
+        <div id="w-summary"></div>
+        <div class="grid">
+          <label class="check"><input id="w-replace-workflow" type="checkbox"> Substituir o workflow existente</label>
+          <label class="check"><input id="w-replace-config" type="checkbox"> Substituir o .codemurphy.json existente</label>
+        </div>
+        <details open><summary>.github/workflows/codemurphy.yml</summary><pre id="w-workflow" class="code"></pre></details>
+        <details><summary>.codemurphy.json</summary><pre id="w-config" class="code"></pre></details>
+        <p id="w-preview-status" class="status"></p>
+        <div id="w-result"></div>
+      </div>
+
+      <div class="actions">
+        <button type="button" id="w-back">Voltar</button>
+        <button type="button" id="w-next" class="primary">Continuar</button>
+        <button type="button" id="w-install" class="primary" hidden>Abrir PR de instalação</button>
+      </div>
+      <p id="w-status" class="status"></p>
     </section>
   </main>
 </body>

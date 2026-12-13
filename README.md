@@ -276,6 +276,10 @@ baixar Python; use `system-python: 'false'` para sempre usar setup-python.
 A Action avulsa mantém `comment` como padrão e o workflow do CodeMurphy escolhe `approve-reject`. Para aprovar ou solicitar mudanças de acordo com
 uma revisão completa e verificada, selecione `approve-reject`. Os dois modos
 exigem publicação explícita. Veja [modos de revisão](docs/review-modes.md).
+Com `review.approval`, o veredito passa a ser por score (0 a 100): o
+CodeMurphy aprova quando o score atinge o mínimo e todos os comentários
+anteriores pertinentes foram resolvidos, corrigidos ou respondidos. Veja
+[aprovação por score](docs/review-modes.md#aprovação-por-score-reviewapproval).
 
 ### Telemetria e dashboard (PostHog)
 
@@ -286,7 +290,9 @@ achados nunca são enviados. `codemurphy posthog-dashboard` cria o dashboard
 de análise. Veja [telemetria](docs/telemetry.md).
 
 `codemurphy panel` serve um painel privado com essas métricas e com um editor
-de modelos que abre PRs no `.codemurphy.json`. Veja [painel](docs/panel.md).
+de modelos que abre PRs no `.codemurphy.json`. A aba Instalar coloca o
+CodeMurphy em outro repositório com um PR (workflow fixado por SHA e
+`.codemurphy.json`) e grava os secrets. Veja [painel](docs/panel.md).
 
 ### Configurações do workflow no `.codemurphy.json`
 

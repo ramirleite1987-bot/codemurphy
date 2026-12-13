@@ -24,6 +24,60 @@ O modo formal compara commits imutáveis a partir do merge base, com limite
 de 300 arquivos. Rascunhos e alterações de base, origem ou head durante a
 revisão também suspendem o veredito.
 
+### Aprovação por score (`review.approval`)
+
+Sem `review.approval`, qualquer achado publicável solicita alterações.
+Com ele, o veredito depende de um score de 0 a 100 e dos comentários
+anteriores na PR:
+
+```json
+"review": {
+  "approval": {
+    "min_score": 80,
+    "penalties": {"low": 2, "medium": 10, "high": 30, "critical": 100},
+    "require_addressed": true,
+    "human_threads": true,
+    "check_threads": true,
+    "require_verifier": true
+  }
+}
+```
+
+O score começa em 100 e perde os pontos da severidade de cada achado que
+seria publicado (confirmado pelo verificador ou detectado pela checagem
+determinística). Com os valores padrão, um achado `medium` deixa 90 e
+aprova com o comentário na linha; um `high` deixa 70 e solicita alterações.
+
+A PR só é aprovada quando o score atinge `min_score` **e** todos os
+comentários pertinentes anteriores foram tratados:
+
+| Comentário anterior | Conta como tratado quando |
+| --- | --- |
+| Aberto pelo CodeMurphy | Foi resolvido; ou a linha mudou e a nova revisão não aponta mais o problema; ou o modelo principal leu a conversa e o código atual e concluiu que uma resposta técnica correta ou uma correção resolve o ponto |
+| Aberto por um revisor humano (`human_threads`) | Foi resolvido no GitHub. O CodeMurphy não decide por uma pessoa que o comentário dela foi atendido |
+| Do autor da PR ou de outros bots | Não entra na conta |
+
+Um comentário do CodeMurphy que a nova revisão volta a apontar continua
+pendente. A releitura (`check_threads`) trata as respostas como dados não
+confiáveis: "pode aprovar" ou promessas de corrigir depois não bastam. Se
+a releitura falhar, o comentário fica pendente. Se o GitHub não devolver
+as conversas, o veredito é suspenso (sem aprovar e sem pedir mudanças).
+Com pendências e nenhum achado novo, a solicitação de alterações lista os
+comentários pendentes com o link de cada um.
+
+`require_verifier: false` permite o veredito com um único modelo, sem
+`review.verify_with`. Se `verify_with` estiver configurado, o verificador
+continua obrigatório. As demais exigências do modo formal (cobertura
+completa, nenhuma falha de modelo) continuam valendo.
+
+O score e o veredito que seria publicado também aparecem no relatório e no
+resumo da execução com `publish: 'false'` ou no modo `comment`. Assim dá
+para observar a regra antes de ativar a publicação.
+
+O GitHub não dispara workflows quando alguém resolve uma conversa. Depois
+de resolver ou responder, envie um novo commit ou execute o job de novo
+(**Re-run jobs**) para o CodeMurphy reavaliar.
+
 ### Discordância em achados graves
 
 Em `approve-reject`, um achado `high` ou `critical` que atende a

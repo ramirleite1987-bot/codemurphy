@@ -21,7 +21,7 @@ import re
 import sys
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import __version__
+from . import __version__, installer
 from .config import BASE_CONFIG_KEY_ENVS, REPO, RUNNERS, ConfigError, load_config, repo_name, safe_path
 from .http import RequestError, json_request
 from .redact import redact
@@ -65,7 +65,7 @@ def load_settings(raw):
     if not isinstance(data, dict):
         raise ConfigError("Panel settings must be a JSON object")
     unknown = data.keys() - {"listen", "port", "allowed_hosts", "repos", "config_path", "config_paths", "posthog",
-                             "dashboard_url"}
+                             "dashboard_url", "install"}
     if unknown:
         raise ConfigError(f"Unknown panel settings: {', '.join(sorted(unknown))}")
     repos = data.get("repos", [])
@@ -109,9 +109,13 @@ def load_settings(raw):
     dashboard = data.get("dashboard_url")
     if dashboard is not None and (not isinstance(dashboard, str) or urlsplit(dashboard).scheme != "https"):
         raise ConfigError("dashboard_url must be an https URL")
+    try:
+        install = installer.load_install_settings(data.get("install"))
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
     return {"listen": listen, "port": port, "allowed_hosts": hosts, "repos": repos,
             "config_path": config_path, "config_paths": dict(config_paths), "posthog": posthog,
-            "dashboard_url": dashboard}
+            "dashboard_url": dashboard, "install": install}
 
 
 # --- Model settings -----------------------------------------------------------------------------
@@ -198,6 +202,25 @@ def secret_status(github, repo, config):
             status[name] = True
         except PanelError as exc:
             status[name] = False if exc.status == HTTPStatus.NOT_FOUND else None
+    return status
+
+
+APP_SECRET, APP_VARIABLE = "CODEMURPHY_APP_PRIVATE_KEY", "CODEMURPHY_APP_CLIENT_ID"
+
+
+def app_identity(github, repo):
+    """Whether the GitHub App settings that make reviews appear as codemurphy[bot] exist (True/False/None).
+
+    Metadata only: the secret's value never leaves GitHub, and the variable's value is not returned.
+    """
+    status = {}
+    for key, path in (("private_key", f"/repos/{repo}/actions/secrets/{APP_SECRET}"),
+                      ("client_id", f"/repos/{repo}/actions/variables/{APP_VARIABLE}")):
+        try:
+            github.call(path)
+            status[key] = True
+        except PanelError as exc:
+            status[key] = False if exc.status == HTTPStatus.NOT_FOUND else None
     return status
 
 
@@ -297,12 +320,68 @@ def read_metrics(posthog, token, days, repo=None, request=None):
 # --- HTTP ---------------------------------------------------------------------------------------
 
 class Panel:
-    def __init__(self, settings, github=None, posthog_token=None, metrics_request=None):
+    def __init__(self, settings, github=None, posthog_token=None, metrics_request=None, install_secrets=None):
         self.settings = settings
         self.github = github or GitHubClient(_secret("github-token", "CODEMURPHY_PANEL_GITHUB_TOKEN"))
         self.posthog_token = posthog_token if posthog_token is not None else _secret(
             "posthog-key", "POSTHOG_PERSONAL_API_KEY")
         self.metrics_request = metrics_request
+        # Values the installer may copy into a repository's Actions secrets; they never reach the page.
+        if install_secrets is None:
+            install_secrets = {installer.APP_SECRET: _secret("app-private-key", "CODEMURPHY_APP_PRIVATE_KEY"),
+                               installer.POSTHOG_SECRET: _secret("posthog-project-key", "CODEMURPHY_POSTHOG_KEY")}
+        self.install_secrets = {k: v for k, v in install_secrets.items() if v}
+
+    @property
+    def install_settings(self):
+        return self.settings.get("install") or installer.load_install_settings(None)
+
+    def install_repo(self, value):
+        """A repository the wizard may install on: any the token can push to, within install.owners when set."""
+        if not repo_name(value):
+            raise PanelError("Choose a repository (owner/name)")
+        owners = self.install_settings["owners"]
+        if owners and value.split("/")[0].lower() not in owners:
+            raise PanelError("Repository outside the owners allowed for installation", HTTPStatus.FORBIDDEN)
+        return value
+
+    def install_options(self):
+        app = self.install_settings["app"] or {}
+        return {"presets": {k: {"label": v["label"], "provider": v["provider"], "model": v["model"]}
+                            for k, v in installer.PRESETS.items()},
+                "providers": {k: v[0] for k, v in installer.PROVIDERS.items()},
+                "runners": list(RUNNERS), "owners": self.install_settings["owners"],
+                "app_slug": app.get("slug") or "codemurphy",
+                "panel_has": {"app_private_key": installer.APP_SECRET in self.install_secrets,
+                              "app_client_id": bool(app.get("client_id")),
+                              "posthog_project_key": installer.POSTHOG_SECRET in self.install_secrets},
+                "posthog_ingest": _ingest_host(self.settings["posthog"])}
+
+    def install_release(self):
+        try:
+            return installer.resolve_release(self.github, __version__, self.install_settings["action"])
+        except installer.InstallError as exc:
+            raise PanelError(str(exc), exc.status) from None
+
+    def install_post(self, path, body):
+        try:
+            opts = installer.normalize(body.get("options"))
+        except installer.InstallError as exc:
+            raise PanelError(str(exc), exc.status) from None
+        self.install_repo(opts["repo"])
+        validate_config(installer.build_config(opts))
+        release = self.install_release()
+        try:
+            if path == "/api/install/preview":
+                branch = self.github.call(f"/repos/{opts['repo']}")["default_branch"]
+                slug = (self.install_settings["app"] or {}).get("slug") or "codemurphy"
+                return {"release": release, "branch": branch,
+                        "workflow": installer.render_workflow(opts, release, branch, slug),
+                        "config": json.dumps(installer.build_config(opts), indent=2, ensure_ascii=False) + "\n"}
+            return installer.install(self.github, opts, release, app=self.install_settings["app"],
+                                     panel_secrets=self.install_secrets)
+        except installer.InstallError as exc:
+            raise PanelError(str(exc), exc.status) from None
 
     def allowed_host(self, header):
         if not header:
@@ -318,7 +397,10 @@ class Panel:
         return host in {h.lower().rstrip(".") for h in self.settings["allowed_hosts"]} | {"localhost"}
 
     def repo(self, value):
-        if value not in self.settings["repos"]:
+        owners = self.install_settings["owners"]
+        # Repositories installed by the wizard (within install.owners) can be edited without a panel restart.
+        if value not in self.settings["repos"] and not (
+                owners and repo_name(value) and value.split("/")[0].lower() in owners):
             raise PanelError("Repository not allowed in this panel", HTTPStatus.FORBIDDEN)
         return value
 
@@ -332,10 +414,24 @@ class Panel:
                     "dashboard_url": self.settings["dashboard_url"],
                     "metrics": bool(self.settings["posthog"] and self.posthog_token),
                     "github": bool(self.github.token)}
+        if path == "/api/install/options":
+            return self.install_options()
+        if path == "/api/install/repos":
+            return {"repos": installer.list_repos(self.github, self.install_settings["owners"]),
+                    "managed": self.settings["repos"]}
+        if path == "/api/install/inspect":
+            repo = self.install_repo((query.get("repo") or [""])[0])
+            data = installer.inspect(self.github, repo)
+            try:
+                data["release"] = self.install_release()
+            except PanelError as exc:
+                data["release"], data["release_error"] = None, str(exc)
+            return data
         if path == "/api/config":
             repo = self.repo((query.get("repo") or [""])[0])
             data = read_repo(self.github, repo, self.config_path(repo))
             data["secrets"] = secret_status(self.github, repo, data["config"])
+            data["identity"] = app_identity(self.github, repo)
             return data
         if path == "/api/metrics":
             try:
@@ -356,7 +452,16 @@ class Panel:
             repo = self.repo(body.get("repo"))
             return propose_change(self.github, repo, self.config_path(repo),
                                   body.get("config"), body.get("summary", ""))
+        if path in ("/api/install", "/api/install/preview"):
+            return self.install_post(path, body)
         raise PanelError("Not found", HTTPStatus.NOT_FOUND)
+
+
+def _ingest_host(posthog):
+    """The capture host that matches the panel's PostHog app host (us/eu cloud), for the Action's posthog-host."""
+    host = (posthog or {}).get("host") or "https://us.posthog.com"
+    return {"https://us.posthog.com": "https://us.i.posthog.com",
+            "https://eu.posthog.com": "https://eu.i.posthog.com"}.get(host, host)
 
 
 def make_handler(panel, log=True):

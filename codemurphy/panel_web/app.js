@@ -215,6 +215,54 @@ function renderSecrets() {
         : "não consegui conferir (o token do painel precisa da permissão Secrets: read).")));
 }
 
+const APPROVAL_DEFAULTS = { min_score: 80, penalties: { low: 2, medium: 10, high: 30, critical: 100 },
+  require_addressed: true, human_threads: true, check_threads: true, require_verifier: true };
+const SEVERITY_KEYS = ["low", "medium", "high", "critical"];
+const APPROVAL_FLAGS = { "ap-addressed": "require_addressed", "ap-human": "human_threads",
+  "ap-check": "check_threads", "ap-verifier": "require_verifier" };
+
+function approvalValue(policy, key) {
+  return policy[key] ?? APPROVAL_DEFAULTS[key];
+}
+
+function penalty(policy, severity) {
+  return (policy.penalties || {})[severity] ?? APPROVAL_DEFAULTS.penalties[severity];
+}
+
+function approvalPreview(policy) {
+  const min = approvalValue(policy, "min_score");
+  const parts = ["medium", "high"].map((severity) => {
+    const score = Math.max(0, 100 - penalty(policy, severity));
+    return `1 achado ${severity} → ${score} (${score >= min ? "aprova" : "solicita alterações"})`;
+  });
+  return `Exemplos: sem achados → 100; ${parts.join("; ")}.`;
+}
+
+function renderIdentity() {
+  const identity = state.identity || {};
+  const ready = identity.private_key === true && identity.client_id === true;
+  const unknown = identity.private_key == null || identity.client_id == null;
+  const text = ready ? "Revisões publicadas como codemurphy[bot] (GitHub App configurado neste repositório)."
+    : unknown ? "Não consegui conferir o GitHub App (o token do painel precisa de Secrets e Variables: read)."
+      : "GitHub App não configurado: as revisões aparecem como github-actions[bot] e o veredito formal não é publicado. "
+        + "Cadastre o segredo CODEMURPHY_APP_PRIVATE_KEY e a variável CODEMURPHY_APP_CLIENT_ID (docs/github-app.md).";
+  $("identity").replaceChildren(el("div", { class: `secret ${ready ? "ok" : unknown ? "" : "error"}` }, text));
+}
+
+function renderApproval(config) {
+  const workflow = config.workflow && typeof config.workflow === "object" ? config.workflow : {};
+  $("wf-publish").checked = workflow.publish === true;
+  $("wf-mode").value = workflow.review_mode || "comment";
+  const policy = config.review.approval && typeof config.review.approval === "object" ? config.review.approval : null;
+  $("ap-on").checked = !!policy;
+  $("approval").hidden = !policy;
+  if (!policy) return;
+  $("ap-min").value = approvalValue(policy, "min_score");
+  for (const severity of SEVERITY_KEYS) $(`ap-${severity}`).value = penalty(policy, severity);
+  for (const [id, key] of Object.entries(APPROVAL_FLAGS)) $(id).checked = approvalValue(policy, key);
+  $("ap-preview").textContent = approvalPreview(policy);
+}
+
 function render() {
   const config = state.config;
   config.models = Array.isArray(config.models) ? config.models : [];
@@ -224,6 +272,8 @@ function render() {
   options($("wf-runner"), ["", ...(state.info?.runners || Object.keys(RUNNER_LABELS).filter(Boolean))],
     workflow.runner || "", RUNNER_LABELS);
   renderSecrets();
+  renderIdentity();
+  renderApproval(config);
   $("models").replaceChildren(...config.models.map(modelCard));
   const ids = config.models.map((m) => m.id);
   options($("primary"), ids, config.primary || ids[0]);
@@ -248,7 +298,43 @@ function setWorkflow(key, value) {
   sync(false);
 }
 
+function setApproval(update) {
+  const review = state.config.review;
+  const policy = review.approval && typeof review.approval === "object" ? review.approval : {};
+  update(policy);
+  if (policy.penalties && !Object.keys(policy.penalties).length) delete policy.penalties;
+  review.approval = policy;
+  $("ap-preview").textContent = approvalPreview(policy);
+  sync(false);
+}
+
+function bindApprovalFields() {
+  $("wf-publish").addEventListener("change", (e) => setWorkflow("publish", e.target.checked || undefined));
+  $("wf-mode").addEventListener("change", (e) =>
+    setWorkflow("review_mode", e.target.value === "comment" ? undefined : e.target.value));
+  $("ap-on").addEventListener("change", (e) => {
+    if (e.target.checked) state.config.review.approval = { min_score: APPROVAL_DEFAULTS.min_score };
+    else delete state.config.review.approval;
+    sync();
+  });
+  $("ap-min").addEventListener("input", (e) => setApproval((p) => {
+    if (e.target.value === "") delete p.min_score; else p.min_score = Number(e.target.value);
+  }));
+  for (const severity of SEVERITY_KEYS) {
+    $(`ap-${severity}`).addEventListener("input", (e) => setApproval((p) => {
+      p.penalties = p.penalties || {};
+      if (e.target.value === "") delete p.penalties[severity]; else p.penalties[severity] = Number(e.target.value);
+    }));
+  }
+  for (const [id, key] of Object.entries(APPROVAL_FLAGS)) {
+    $(id).addEventListener("change", (e) => setApproval((p) => {
+      if (e.target.checked === APPROVAL_DEFAULTS[key]) delete p[key]; else p[key] = e.target.checked;
+    }));
+  }
+}
+
 function bindReviewFields() {
+  bindApprovalFields();
   $("wf-review").addEventListener("change", (e) => setWorkflow("review", e.target.checked));
   $("wf-runner").addEventListener("change", (e) => setWorkflow("runner", e.target.value || undefined));
   $("primary").addEventListener("change", (e) => { state.config.primary = e.target.value; sync(); });
@@ -321,6 +407,7 @@ async function loadConfig(clearResult = true) {
       el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, `#${p.number} ${p.title}`))));
     if (data.error) throw new Error(data.error);
     state.secrets = data.secrets || {};
+    state.identity = data.identity || {};
     state.config = data.config || { models: [], review: {} };
     state.loaded = JSON.stringify(state.config);
     render();
@@ -333,13 +420,302 @@ async function loadConfig(clearResult = true) {
   }
 }
 
+// --- Install wizard -------------------------------------------------------------------------
+
+const wiz = { options: null, repos: [], repo: null, inspect: null, step: 0, preview: null };
+const STEP_COUNT = 5;
+const PROVIDER_LABELS = { "openai-compatible": "OpenAI", anthropic: "Anthropic", openrouter: "OpenRouter", cline: "Cline" };
+
+function link(href, text) {
+  return el("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+}
+
+function secretLine(name, value, extra = "") {
+  const known = wiz.inspect?.secrets?.[name];
+  const text = known === true ? "já cadastrada no repositório" : known === false ? "ainda não cadastrada" : "não consegui conferir";
+  return el("span", { class: `secret ${known === true ? "ok" : known === false ? "error" : ""}` }, text + extra);
+}
+
+async function loadWizard() {
+  if (wiz.options) return;
+  try {
+    wiz.options = await api("/api/install/options");
+  } catch (error) {
+    status("w-status", error.message, "error");
+    return;
+  }
+  const presets = Object.entries(wiz.options.presets);
+  options($("w-preset"), [...presets.map(([k]) => k), "custom"], "cline-deepseek",
+    { ...Object.fromEntries(presets.map(([k, v]) => [k, v.label])), custom: "Personalizado" });
+  options($("w-verifier"), ["", ...presets.map(([k]) => k)], "",
+    { "": "nenhum", ...Object.fromEntries(presets.map(([k, v]) => [k, v.label])) });
+  options($("w-provider"), Object.keys(wiz.options.providers), "cline", PROVIDER_LABELS);
+  options($("w-runner"), wiz.options.runners, "github", RUNNER_LABELS);
+  $("w-posthog-host").value = wiz.options.posthog_ingest;
+  applyPreset();
+  loadRepos();
+}
+
+function applyPreset() {
+  const preset = wiz.options.presets[$("w-preset").value];
+  if (preset) {
+    $("w-provider").value = preset.provider;
+    $("w-model").value = preset.model;
+  }
+  renderKeys();
+}
+
+async function loadRepos() {
+  status("w-repos-status", "Carregando repositórios…");
+  try {
+    const data = await api("/api/install/repos");
+    wiz.repos = data.repos;
+    renderRepos();
+    status("w-repos-status", wiz.repos.length ? `${wiz.repos.length} repositórios em que o token do painel pode escrever.`
+      : "Nenhum repositório com escrita para o token do painel.", wiz.repos.length ? "" : "error");
+  } catch (error) {
+    status("w-repos-status", error.message, "error");
+  }
+}
+
+function renderRepos() {
+  const filter = $("w-filter").value.trim().toLowerCase();
+  const shown = wiz.repos.filter((r) => r.repo.toLowerCase().includes(filter)).slice(0, 120);
+  $("w-repos").replaceChildren(...shown.map((r) => el("button", {
+    type: "button", class: `repo ${r.repo === wiz.repo ? "selected" : ""}`, onclick: () => selectRepo(r.repo),
+  }, el("b", {}, r.repo), el("small", {}, `${r.private ? "privado" : "público"} · ${r.default_branch || "?"}`
+    + (r.admin ? "" : " · sem admin: secrets manuais")))));
+}
+
+async function selectRepo(repo) {
+  wiz.repo = repo;
+  wiz.inspect = null;
+  wiz.preview = null;
+  renderRepos();
+  $("w-inspect").replaceChildren(el("p", { class: "status" }, `Conferindo ${repo}…`));
+  try {
+    wiz.inspect = await api("/api/install/inspect?" + new URLSearchParams({ repo }));
+  } catch (error) {
+    $("w-inspect").replaceChildren(el("p", { class: "status error" }, error.message));
+    return;
+  }
+  const data = wiz.inspect;
+  $("w-replace-workflow").checked = false;
+  $("w-replace-config").checked = false;
+  const items = [
+    el("li", {}, `Branch base: ${data.branch}`),
+    el("li", {}, data.workflow_exists ? "Já existe .github/workflows/codemurphy.yml: o PR só o substitui se você marcar no último passo."
+      : "Sem workflow do CodeMurphy ainda."),
+    el("li", {}, data.config_exists ? "Já existe .codemurphy.json: ele é mantido, a menos que você marque para substituir."
+      : "Sem .codemurphy.json ainda: o PR cria."),
+    data.release ? el("li", {}, `Versão do CodeMurphy: v${data.release.version} (${data.release.sha.slice(0, 7)})`)
+      : el("li", { class: "secret error" }, data.release_error),
+  ];
+  $("w-inspect").replaceChildren(el("div", { class: "card" }, el("b", {}, repo), el("ul", {}, items)));
+  renderKeys();
+  renderApp();
+}
+
+function neededKeys() {
+  const providers = wiz.options.providers;
+  const names = [providers[$("w-provider").value]];
+  const verifier = wiz.options.presets[$("w-verifier").value];
+  if (verifier) names.push(providers[verifier.provider]);
+  return [...new Set(names)];
+}
+
+function renderKeys() {
+  if (!wiz.options) return;
+  const typed = Object.fromEntries([...document.querySelectorAll("#w-keys input")].map((i) => [i.name, i.value]));
+  $("w-keys").replaceChildren(...neededKeys().map((name) => el("label", {}, el("code", {}, name),
+    el("input", { type: "password", name, value: typed[name] || "", autocomplete: "off", maxlength: 4000,
+      placeholder: "cole a chave (opcional)" }),
+    secretLine(name))));
+}
+
+function renderApp() {
+  if (!wiz.options) return;
+  const has = wiz.options.panel_has;
+  const slug = wiz.options.app_slug;
+  const secret = wiz.inspect?.secrets?.CODEMURPHY_APP_PRIVATE_KEY;
+  const variable = wiz.inspect?.variables?.CODEMURPHY_APP_CLIENT_ID;
+  const canCopy = has.app_private_key || has.app_client_id;
+  $("w-copy-app").disabled = !canCopy;
+  if (!canCopy) $("w-copy-app").checked = false;
+  $("w-app").replaceChildren(el("div", { class: "card" }, el("ol", {},
+    el("li", {}, link(`https://github.com/apps/${slug}/installations/new`, `Instale o App ${slug}`),
+      " e marque este repositório (o GitHub não deixa o painel fazer isso por você)."),
+    el("li", {}, "Segredo CODEMURPHY_APP_PRIVATE_KEY: ",
+      secret === true ? "já cadastrado." : has.app_private_key ? "o painel grava a chave que ele guarda." : "cadastre à mão (o painel não tem a chave)."),
+    el("li", {}, "Variável CODEMURPHY_APP_CLIENT_ID: ",
+      variable === true ? "já cadastrada." : has.app_client_id ? "o painel grava o Client ID." : "cadastre à mão (defina install.app.client_id no painel)."),
+  ), el("p", { class: "hint" }, "Sem o App, as revisões saem como github-actions[bot] e o veredito formal não é publicado.")));
+  const posthog = wiz.inspect?.secrets?.POSTHOG_PROJECT_KEY;
+  $("w-posthog-hint").textContent = posthog === true ? "POSTHOG_PROJECT_KEY já existe no repositório; deixe a chave em branco para mantê-la."
+    : has.posthog_project_key ? "Em branco, o painel grava a project key que ele guarda." : "";
+}
+
+function publishChoice() {
+  return document.querySelector("input[name=w-publish]:checked").value;
+}
+
+function renderPublish() {
+  const choice = publishChoice();
+  $("w-approval").closest("label").hidden = choice === "comment";
+  $("w-score").closest("label").hidden = choice === "comment" || !$("w-approval").checked;
+}
+
+function collect() {
+  const choice = publishChoice();
+  const preset = $("w-preset").value;
+  const primary = preset === "custom" ? { provider: $("w-provider").value, model: $("w-model").value.trim() }
+    : { preset, provider: $("w-provider").value, model: $("w-model").value.trim() };
+  const approval = choice !== "comment" && $("w-approval").checked ? { min_score: Number($("w-score").value) } : null;
+  const secrets = {};
+  for (const input of document.querySelectorAll("#w-keys input")) if (input.value.trim()) secrets[input.name] = input.value;
+  const telemetry = { enabled: $("w-telemetry").checked, host: $("w-posthog-host").value.trim() };
+  if (telemetry.enabled && $("w-posthog-key").value.trim()) secrets.POSTHOG_PROJECT_KEY = $("w-posthog-key").value;
+  return {
+    repo: wiz.repo, primary, verifier: $("w-verifier").value ? { preset: $("w-verifier").value } : null,
+    runner: $("w-runner").value, publish: choice !== "observe",
+    review_mode: choice === "comment" || (choice === "observe" && !approval) ? "comment" : "approve-reject",
+    approval, min_severity: $("w-severity").value, language: $("w-language").value.trim() || null,
+    telemetry, secrets, copy_app: $("w-copy-app").checked,
+    replace_workflow: $("w-replace-workflow").checked, replace_config: $("w-replace-config").checked,
+  };
+}
+
+function summaryCard(opts) {
+  const mode = !opts.publish ? (opts.approval ? `observação, com o score (aprovaria com ${opts.approval.min_score}+)` : "observação")
+    : opts.review_mode === "comment" ? "comentários na PR" : `aprova ou solicita alterações (score mínimo ${opts.approval?.min_score ?? "—"})`;
+  const stored = Object.keys(opts.secrets);
+  const items = [
+    el("li", {}, `Repositório ${opts.repo}, branch ${wiz.inspect?.branch}`),
+    el("li", {}, `Modelo: ${$("w-model").value} (${PROVIDER_LABELS[$("w-provider").value]})`
+      + (opts.verifier ? `, verificador ${wiz.options.presets[opts.verifier.preset].label}` : "")),
+    el("li", {}, `Modo: ${mode}; jobs em ${RUNNER_LABELS[opts.runner] || opts.runner}`),
+    el("li", {}, `Métricas no PostHog: ${opts.telemetry.enabled ? "sim" : "não"}`),
+    el("li", {}, stored.length ? `Secrets que vou gravar: ${stored.join(", ")}` : "Nenhuma chave digitada para gravar."),
+  ];
+  if (wiz.inspect?.config_exists && !opts.replace_config) {
+    items.push(el("li", { class: "secret error" }, "O .codemurphy.json existente será mantido: modelo, publicação e score "
+      + "acima não serão aplicados. Marque “Substituir o .codemurphy.json existente” para usá-los."));
+  }
+  const appReady = wiz.inspect?.secrets?.CODEMURPHY_APP_PRIVATE_KEY === true || (opts.copy_app && wiz.options.panel_has.app_private_key);
+  if (opts.publish && opts.review_mode === "approve-reject" && !appReady) {
+    items.push(el("li", { class: "secret error" }, "Aprovar/solicitar alterações exige o GitHub App: sem ele o job falha ao publicar."));
+  }
+  return el("div", { class: "card" }, el("b", {}, "Resumo"), el("ul", {}, items));
+}
+
+async function preview() {
+  wiz.preview = null;
+  $("w-result").replaceChildren();
+  $("w-workflow").textContent = "";
+  $("w-config").textContent = "";
+  const opts = collect();
+  $("w-summary").replaceChildren(summaryCard(opts));
+  status("w-preview-status", "Gerando os arquivos…");
+  try {
+    // The preview never needs the secret values.
+    wiz.preview = await api("/api/install/preview", { options: { ...opts, secrets: {} } });
+    $("w-workflow").textContent = wiz.preview.workflow;
+    $("w-config").textContent = wiz.preview.config;
+    status("w-preview-status", `Action fixada em v${wiz.preview.release.version} (${wiz.preview.release.sha.slice(0, 7)}).`, "ok");
+  } catch (error) {
+    status("w-preview-status", error.message, "error");
+  }
+  $("w-install").disabled = !wiz.preview;
+}
+
+async function runInstall() {
+  $("w-install").disabled = true;
+  status("w-status", "Abrindo o PR e gravando os secrets…");
+  try {
+    const result = await api("/api/install", { options: collect() });
+    for (const input of document.querySelectorAll("#w-keys input, #w-posthog-key")) input.value = "";
+    const steps = result.steps.map((s) => el("li", { class: `secret ${s.ok ? "ok" : "error"}` },
+      s.kind === "secret" ? `Segredo ${s.name}: ${s.ok ? "gravado" : "não gravado (" + (s.error || "erro") + ")"}`
+        : `Variável ${s.name}: ${s.ok ? "gravada" : "não gravada (" + (s.error || "erro") + ")"}`));
+    const missing = neededKeys().filter((n) => wiz.inspect?.secrets?.[n] !== true && !result.steps.some((s) => s.name === n && s.ok));
+    const next = [
+      ...missing.map((n) => el("li", {}, `Cadastre o segredo ${n} em `,
+        link(`https://github.com/${wiz.repo}/settings/secrets/actions`, "Settings → Secrets"), ".")),
+      el("li", {}, link(result.app_install_url, "Confira se o GitHub App está instalado"), " neste repositório."),
+      el("li", {}, "Revise e faça o merge do PR. O CodeMurphy passa a rodar nas próximas PRs."),
+    ];
+    $("w-result").replaceChildren(el("div", { class: "card" },
+      el("b", {}, "PR aberto: "), link(result.url, `${wiz.repo}#${result.number}`),
+      result.kept_config ? el("p", { class: "hint" }, "O .codemurphy.json existente foi mantido.") : null,
+      steps.length ? el("ul", {}, steps) : null,
+      el("p", {}, el("b", {}, "Próximos passos")), el("ul", {}, next)));
+    if (![...$("c-repo").options].some((o) => o.value === wiz.repo)) {
+      $("c-repo").append(el("option", { value: wiz.repo }, wiz.repo));
+      $("m-repo").append(el("option", { value: wiz.repo }, wiz.repo));
+    }
+    status("w-status", "Pronto.", "ok");
+  } catch (error) {
+    status("w-status", error.message, "error");
+    $("w-install").disabled = false;
+  }
+}
+
+function goStep(step) {
+  if (step > 0 && !wiz.inspect) { status("w-status", "Escolha um repositório primeiro.", "error"); return; }
+  if (step > 0 && !wiz.inspect.release) { status("w-status", wiz.inspect.release_error, "error"); return; }
+  if (step > 1 && !$("w-model").value.trim()) { status("w-status", "Informe o modelo.", "error"); return; }
+  status("w-status", "");
+  wiz.step = step;
+  for (const node of document.querySelectorAll(".wstep")) node.hidden = Number(node.dataset.step) !== step;
+  for (const node of document.querySelectorAll("#w-steps li")) {
+    const n = Number(node.dataset.step);
+    node.classList.toggle("active", n === step);
+    node.classList.toggle("done", n < step);
+  }
+  $("w-back").disabled = step === 0;
+  $("w-next").hidden = step === STEP_COUNT - 1;
+  $("w-install").hidden = step !== STEP_COUNT - 1;
+  if (step === 4) preview();
+}
+
+function bindWizard() {
+  $("w-filter").addEventListener("input", renderRepos);
+  $("w-reload").addEventListener("click", loadRepos);
+  $("w-preset").addEventListener("change", applyPreset);
+  $("w-provider").addEventListener("change", () => { $("w-preset").value = "custom"; renderKeys(); });
+  $("w-model").addEventListener("input", () => {
+    const preset = wiz.options.presets[$("w-preset").value];
+    if (preset && preset.model !== $("w-model").value.trim()) $("w-preset").value = "custom";
+  });
+  $("w-verifier").addEventListener("change", renderKeys);
+  for (const radio of document.querySelectorAll("input[name=w-publish]")) radio.addEventListener("change", renderPublish);
+  $("w-approval").addEventListener("change", renderPublish);
+  $("w-telemetry").addEventListener("change", (e) => { $("w-telemetry-fields").hidden = !e.target.checked; });
+  for (const id of ["w-replace-workflow", "w-replace-config"]) {
+    $(id).addEventListener("change", () => {
+      $("w-summary").replaceChildren(summaryCard(collect()));
+      $("w-install").disabled = !wiz.preview;
+    });
+  }
+  $("w-back").addEventListener("click", () => goStep(Math.max(0, wiz.step - 1)));
+  $("w-next").addEventListener("click", () => goStep(Math.min(STEP_COUNT - 1, wiz.step + 1)));
+  for (const node of document.querySelectorAll("#w-steps li")) {
+    node.addEventListener("click", () => { if (Number(node.dataset.step) < wiz.step) goStep(Number(node.dataset.step)); });
+  }
+  $("w-install").addEventListener("click", runInstall);
+  renderPublish();
+  goStep(0);
+}
+
 // --- Start ----------------------------------------------------------------------------------
 
 function showTab(name) {
   for (const button of document.querySelectorAll("nav button")) button.classList.toggle("active", button.dataset.tab === name);
   $("tab-metrics").hidden = name !== "metrics";
   $("tab-models").hidden = name !== "models";
+  $("tab-install").hidden = name !== "install";
   if (name === "models" && !state.config) loadConfig();
+  if (name === "install") loadWizard();
 }
 
 async function start() {
@@ -364,6 +740,7 @@ async function start() {
   $("c-repo").addEventListener("change", () => loadConfig());
   $("c-reload").addEventListener("click", () => loadConfig());
   bindReviewFields();
+  bindWizard();
   if (!state.info.github) status("c-status", "O painel não tem token do GitHub: a edição de modelos fica indisponível.", "error");
   loadMetrics();
 }

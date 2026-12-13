@@ -1,6 +1,6 @@
 name: CodeMurphy settings
 description: >-
-  Reads the workflow settings (workflow.runner and workflow.review) of a CodeMurphy config from the trusted
+  Reads the workflow settings (workflow.runner, review, publish and review_mode) of a CodeMurphy config from the trusted
   base branch, so the CodeMurphy panel can choose where the review jobs run without repository variables.
 inputs:
   github-token:
@@ -25,6 +25,12 @@ outputs:
   review:
     description: '"true" when the model review is on (workflow.review).'
     value: '${{ steps.read.outputs.review }}'
+  publish:
+    description: '"true" when the review is posted on the PR (workflow.publish); "false" keeps observation.'
+    value: '${{ steps.read.outputs.publish }}'
+  review-mode:
+    description: comment or approve-reject (workflow.review_mode).
+    value: '${{ steps.read.outputs.review-mode }}'
 runs:
   using: composite
   steps:

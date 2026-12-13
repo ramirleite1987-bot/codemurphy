@@ -1,7 +1,9 @@
-# CodeMurphy in observation mode, with the runner and the model review chosen in .codemurphy.json
-# (workflow.runner, workflow.review) instead of repository variables, so the CodeMurphy panel can
-# change them by pull request. The model key stays a repository secret: when it is empty, the
-# review step warns and finishes green. Pin both uses: to the same full commit SHA.
+# CodeMurphy with the runner, the model review, publication and the review mode chosen in .codemurphy.json
+# (workflow.runner, workflow.review, workflow.publish, workflow.review_mode) instead of repository variables,
+# so the CodeMurphy panel can change them by pull request. The defaults keep observation (nothing posted).
+# The model key stays a repository secret: when it is empty, the review step warns and finishes green.
+# With the CODEMURPHY_APP_CLIENT_ID variable and CODEMURPHY_APP_PRIVATE_KEY secret set (docs/github-app.md),
+# reviews are posted as codemurphy[bot]; approve-reject requires the App. Pin all uses: to the same full SHA.
 name: CodeMurphy review
 on:
   pull_request_target:
@@ -12,7 +14,8 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
-  pull-requests: read
+  # Only used to post comment reviews as github-actions[bot] when the App is not configured.
+  pull-requests: write
 jobs:
   settings:
     name: Review settings
@@ -25,6 +28,8 @@ jobs:
     outputs:
       runs-on: ${{ steps.read.outputs.runs-on }}
       review: ${{ steps.read.outputs.review }}
+      publish: ${{ steps.read.outputs.publish }}
+      review-mode: ${{ steps.read.outputs.review-mode }}
     steps:
       - id: read
         uses: ramirleite1987-bot/codemurphy/settings@COMMIT_SHA
@@ -44,19 +49,36 @@ jobs:
           publish: 'false'
 
   review:
-    name: Model review (observation)
+    name: Model review
     needs: settings
     if: needs.settings.outputs.review == 'true' && github.actor != 'dependabot[bot]'
     runs-on: ${{ fromJSON(needs.settings.outputs.runs-on) }}
     timeout-minutes: 15
     steps:
+      - id: app
+        if: vars.CODEMURPHY_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CODEMURPHY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CODEMURPHY_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+      - name: Verify CodeMurphy identity
+        if: vars.CODEMURPHY_APP_CLIENT_ID != '' && (steps.app.outputs.app-slug != 'codemurphy' || steps.app.outputs.token == '')
+        run: |
+          echo "::error::Expected an installation token for codemurphy[bot]."
+          exit 1
       - id: review
         uses: ramirleite1987-bot/codemurphy@COMMIT_SHA
         with:
+          github-token: ${{ steps.app.outputs.token || github.token }}
+          publisher-login: ${{ steps.app.outputs.token != '' && format('{0}[bot]', steps.app.outputs.app-slug) || '' }}
           trusted-base: main
           openrouter-api-key: ${{ secrets.OPENROUTER_API_KEY }}
           mode: primary
-          publish: 'false'
+          publish: ${{ needs.settings.outputs.publish }}
+          review-mode: ${{ needs.settings.outputs.review-mode }}
+          publish-scope: primary
       - if: ${{ !cancelled() && steps.review.outputs.report-path != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

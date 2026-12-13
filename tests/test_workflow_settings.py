@@ -17,7 +17,7 @@ from ruamel.yaml import YAML
 
 sys.path.insert(0, str(Path(__file__).parent))
 from codemurphy.cli import main  # noqa: E402
-from codemurphy.config import RUNNERS, ConfigError, load_config  # noqa: E402
+from codemurphy.config import RUNNERS, WORKFLOW_REVIEW_MODES, ConfigError, load_config  # noqa: E402
 from test_github import REPO, FakeGitHub, changed, compare_path, comparison, pull, PREFIX, BASE  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,13 +48,27 @@ class ConfigTests(unittest.TestCase):
 class SettingsReaderTests(unittest.TestCase):
     def test_outputs_for_each_runner_and_defaults(self):
         out, warnings = read_settings.settings({}, "github")
-        self.assertEqual(out, {"runs-on": '"ubuntu-latest"', "runner": "github", "review": "true"})
+        self.assertEqual(out, {"runs-on": '"ubuntu-latest"', "runner": "github", "review": "true",
+                               "publish": "false", "review-mode": "comment"})
         self.assertEqual(warnings, [])
         out, _ = read_settings.settings({"workflow": {"runner": "vps", "review": False}}, "github")
         self.assertEqual(json.loads(out["runs-on"]), ["self-hosted", "linux", "x64", "vps"])
         self.assertEqual(out["review"], "false")
         out, _ = read_settings.settings({}, "vps-review")
         self.assertEqual(json.loads(out["runs-on"]), ["self-hosted", "linux", "x64", "vps-review"])
+
+    def test_publish_and_review_mode(self):
+        out, warnings = read_settings.settings({"workflow": {"publish": True, "review_mode": "approve-reject"}},
+                                               "github")
+        self.assertEqual((out["publish"], out["review-mode"], warnings), ("true", "approve-reject", []))
+        out, warnings = read_settings.settings({"workflow": {"publish": "yes", "review_mode": "merge"}}, "github")
+        self.assertEqual((out["publish"], out["review-mode"], len(warnings)), ("false", "comment", 2))
+        config = load_config({"models": [MODEL], "workflow": {"publish": True, "review_mode": "approve-reject"}})
+        self.assertEqual((config.workflow_publish, config.workflow_review_mode), (True, "approve-reject"))
+        for bad in ({"publish": 1}, {"review_mode": "approve"}):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                load_config({"models": [MODEL], "workflow": bad})
+        self.assertEqual(read_settings.REVIEW_MODES, WORKFLOW_REVIEW_MODES)
 
     def test_invalid_values_fall_back_with_a_warning(self):
         out, warnings = read_settings.settings({"workflow": {"runner": "attacker-box", "review": "no"}}, "github")
@@ -106,7 +120,7 @@ class SettingsReaderTests(unittest.TestCase):
         action = YAML(typ="safe").load(ROOT / "settings" / "action.yml")
         [step] = action["runs"]["steps"]
         self.assertEqual(step["run"], 'python3 -I "$GITHUB_ACTION_PATH/read_settings.py"')
-        self.assertEqual(set(action["outputs"]), {"runs-on", "runner", "review"})
+        self.assertEqual(set(action["outputs"]), {"runs-on", "runner", "review", "publish", "review-mode"})
         # The reader runs before any setup step, so it must stay on the standard library.
         result = subprocess.run([sys.executable, "-I", "-c",
                                  "import ast,sys; t=ast.parse(open(sys.argv[1]).read());"
@@ -155,3 +169,22 @@ class CliSkipTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExampleWorkflowTests(unittest.TestCase):
+    def test_example_takes_publication_and_identity_from_settings_and_app(self):
+        workflow = YAML(typ="safe").load(ROOT / "examples" / "github-review-settings.yml")
+        outputs = workflow["jobs"]["settings"]["outputs"]
+        self.assertEqual(outputs["publish"], "${{ steps.read.outputs.publish }}")
+        self.assertEqual(outputs["review-mode"], "${{ steps.read.outputs.review-mode }}")
+        steps = workflow["jobs"]["review"]["steps"]
+        app, guard, review = steps[:3]
+        self.assertIn("vars.CODEMURPHY_APP_CLIENT_ID != ''", app["if"])
+        self.assertIn("steps.app.outputs.app-slug != 'codemurphy'", guard["if"])
+        args = review["with"]
+        self.assertEqual(args["github-token"], "${{ steps.app.outputs.token || github.token }}")
+        self.assertEqual(args["publish"], "${{ needs.settings.outputs.publish }}")
+        self.assertEqual(args["review-mode"], "${{ needs.settings.outputs.review-mode }}")
+        self.assertEqual(args["publish-scope"], "primary")
+        # The credential check never publishes.
+        self.assertEqual(workflow["jobs"]["static"]["steps"][0]["with"]["publish"], "false")

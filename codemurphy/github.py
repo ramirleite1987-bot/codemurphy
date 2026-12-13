@@ -50,6 +50,12 @@ class GitHub:
         except RequestError as exc:
             raise GitHubError(f"GitHub {exc}", exc.status) from None
 
+    def graphql(self, query, variables):
+        answer = self.request("/graphql", {"query": query, "variables": variables})
+        if not isinstance(answer, dict) or answer.get("errors") or not isinstance(answer.get("data"), dict):
+            raise GitHubError("GitHub GraphQL request failed")
+        return answer["data"]
+
     def blob(self, repo, commit, path, limit=MAX_CONTEXT_BYTES):
         if not repo_name(repo) or not SHA.fullmatch(commit) or not safe_path(path) or sensitive_path(path):
             raise GitHubError("GitHub context requires a safe path and a pinned commit")
@@ -461,7 +467,9 @@ def _require_formal_review(pull, report, config, scope):
     if report.get("mode") == "static":
         raise PublicationWithheld("A static-only review cannot submit a formal verdict")
     verification = report.get("verification") or {}
-    if not config.verify_with or verification.get("reviewer") != config.verify_with:
+    # With review.approval.require_verifier false, a single model may decide; a configured verifier still must run.
+    single = config.approval is not None and not config.approval.require_verifier and not config.verify_with
+    if not single and (not config.verify_with or verification.get("reviewer") != config.verify_with):
         raise PublicationWithheld("A formal review requires a second reviewer (review.verify_with)")
     coverage = report["coverage"]
     if coverage["partial"] or coverage["excluded_files"] or coverage["unreviewable_files"]:
@@ -475,6 +483,8 @@ def _require_formal_review(pull, report, config, scope):
         raise PublicationWithheld("A model review request failed")
     if primary["rejected"]:
         raise PublicationWithheld("Some primary findings were rejected because their evidence could not be validated")
+    if single:
+        return
     if primary["filtered"] and "escalated_ids" not in verification:
         raise PublicationWithheld("Filtered findings require a formal review before a verdict")
     if verification["failed_requests"]:
@@ -497,8 +507,17 @@ def publish(api, pull, report, config, *, publisher=None, scope="primary", revie
     elif (report.get("verification") or {}).get("failed_requests"):
         raise GitHubError("An incomplete second review cannot be published")
     findings = publication_findings(report, scope)
-    event = ("REQUEST_CHANGES" if findings else "APPROVE") if formal else "COMMENT"
-    if event == "APPROVE" and unresolved_serious(report["candidates"][config.primary], report["verification"]):
+    scored = formal and config.approval is not None
+    approval = report.get("approval") if scored else None
+    if scored:
+        if not approval:
+            raise PublicationWithheld("The approval score was not computed")
+        if "threads_unavailable" in approval["reasons"]:
+            raise PublicationWithheld("Earlier review threads could not be read, so they cannot count as addressed")
+        event = approval["event"]
+    else:
+        event = ("REQUEST_CHANGES" if findings else "APPROVE") if formal else "COMMENT"
+    if event == "APPROVE" and unresolved_serious(report["candidates"][config.primary], report.get("verification")):
         raise PublicationWithheld("Unconfirmed serious findings require manual review before approval")
     disposition = f" ({event})" if formal else ""
     _verify(api, pull)
@@ -528,7 +547,7 @@ def publish(api, pull, report, config, *, publisher=None, scope="primary", revie
             suggested.add(key)
         body += f"\n\n<!-- codemurphy-finding:{finding_fingerprint(issue, pull.files)} -->"
         comments.append({"path": line.path, "line": line.number, "side": line.side, "body": body})
-    if event == "REQUEST_CHANGES" and not comments:
+    if event == "REQUEST_CHANGES" and not comments and not (approval and "threads" in approval["reasons"]):
         raise PublicationWithheld("Requesting changes requires a confirmed finding that can be posted inline")
     body = (verdict_summary(report, len(findings), len(comments)) if formal else
             markdown(report, summary=True, issues=findings))
