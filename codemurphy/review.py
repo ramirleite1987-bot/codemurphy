@@ -162,7 +162,7 @@ def config_fingerprint(config):
     if not config.anchored_evidence:
         del data["anchored_evidence"]
     # When and whether a PR is reviewed does not change what a review is.
-    for field in ("max_changed_lines", "skip_bots", "skip_label", "max_reviews_per_hour"):
+    for field in ("max_changed_lines", "skip_bots", "skip_label", "max_reviews_per_hour", "approval"):
         del data[field]
     if not config.deadline:
         del data["deadline"]
@@ -365,6 +365,8 @@ def publication_findings(report, scope="primary"):
 
 
 def unresolved_serious(issues, verification):
+    if verification is None:
+        return []
     confirmed = set(verification["confirmed_ids"])
     return sorted(issue["id"] for issue in issues
                   if issue["severity"] in ("high", "critical") and issue["id"] not in confirmed)

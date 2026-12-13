@@ -136,6 +136,28 @@ class Excerpt:
     applies_to: tuple[str, ...]
 
 
+# Points a confirmed finding takes off the 0-100 approval score, by severity.
+DEFAULT_PENALTIES = (("low", 2), ("medium", 10), ("high", 30), ("critical", 100))
+
+
+@dataclass(frozen=True)
+class Approval:
+    """Score gate for approve-reject: approve only at min_score or above with earlier threads addressed."""
+    min_score: int = 80
+    penalties: tuple[tuple[str, int], ...] = DEFAULT_PENALTIES
+    # Unresolved threads must be addressed: resolved, fixed in the code, or answered (CodeMurphy's own threads).
+    require_addressed: bool = True
+    # Threads opened by human reviewers count too; only resolving them clears them.
+    human_threads: bool = True
+    # Ask the primary model whether a CodeMurphy thread was answered or fixed when GitHub cannot tell.
+    check_threads: bool = True
+    # Keep the second reviewer (review.verify_with) mandatory for a verdict. False allows a single model.
+    require_verifier: bool = True
+
+    def penalty(self, severity):
+        return dict(self.penalties)[severity]
+
+
 @dataclass(frozen=True)
 class Config:
     models: tuple[Model, ...] = ()
@@ -178,6 +200,8 @@ class Config:
     # workflow.review turns the model review on or off; workflow.runner picks where the jobs run.
     workflow_review: bool = True
     workflow_runner: str | None = None
+    # review.approval: score-based verdicts in approve-reject mode (None keeps "any finding requests changes").
+    approval: Approval | None = None
 
     def excluded(self, path):
         return (sensitive_path(path) or
@@ -298,6 +322,21 @@ def _linked(value):
     return Linked(identifier, commit, paths, repo, string(local, "linked.local", 1024) if local is not None else None)
 
 
+def _approval(value):
+    obj(value, "min_score penalties require_addressed human_threads check_threads require_verifier", "review.approval")
+    flags = {}
+    for key in ("require_addressed", "human_threads", "check_threads", "require_verifier"):
+        flags[key] = value.get(key, True)
+        if type(flags[key]) is not bool:
+            raise ConfigError(f"review.approval.{key} must be a boolean")
+    penalties = dict(DEFAULT_PENALTIES)
+    custom = obj(value.get("penalties", {}), " ".join(SEVERITIES), "review.approval.penalties")
+    for severity, points in custom.items():
+        penalties[severity] = integer(points, f"review.approval.penalties.{severity}", 0, 100)
+    return Approval(min_score=integer(value.get("min_score", 80), "review.approval.min_score", 0, 100),
+                    penalties=tuple((s, penalties[s]) for s in SEVERITIES), **flags)
+
+
 def load_config(raw=None):
     if raw is None:
         raw = {}
@@ -310,7 +349,7 @@ def load_config(raw=None):
     review = obj(raw.get("review", {}), "categories include exclude include_pr_text language instructions rules min_severity "
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
                  "max_parallel timeout structured_comments anchored_evidence verify_with verify_paths deadline max_changed_lines "
-                 "skip_bots skip_label max_reviews_per_hour github_suggestions", "review")
+                 "skip_bots skip_label max_reviews_per_hour github_suggestions approval", "review")
     context = obj(raw.get("context", {}), "files linked excerpts python_files", "context")
     workflow = obj(raw.get("workflow", {}), "review runner", "workflow")
     workflow_review = workflow.get("review", True)
@@ -381,6 +420,7 @@ def load_config(raw=None):
     skip_label = review.get("skip_label", "")
     if skip_label != "":
         string(skip_label, "review.skip_label", 50)
+    approval = _approval(review["approval"]) if "approval" in review else None
     chunk = bounded("chunk_chars", 14000, 256, 50000)
     budget = bounded("max_diff_chars", 80000, chunk, 500000)
     return Config(models=models, primary=primary, categories=categories,
@@ -399,4 +439,4 @@ def load_config(raw=None):
                   max_changed_lines=bounded("max_changed_lines", 0, 0, 1_000_000), skip_bots=skip_bots,
                   skip_label=skip_label, max_reviews_per_hour=bounded("max_reviews_per_hour", 0, 0, 100),
                   files=files, linked=linked, excerpts=excerpts, python_files=python_files,
-                  workflow_review=workflow_review, workflow_runner=workflow_runner)
+                  workflow_review=workflow_review, workflow_runner=workflow_runner, approval=approval)

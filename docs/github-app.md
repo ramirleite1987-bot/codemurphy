@@ -5,6 +5,7 @@ O autor de uma revisão é a identidade do token que a enviou. No [workflow dest
 ## Ativar neste repositório
 
 1. Use o GitHub App da sua conta com o identificador `codemurphy`. Se ainda não existir, [abra o cadastro preenchido do CodeMurphy](https://github.com/settings/apps/new?name=CodeMurphy&url=https%3A%2F%2Fgithub.com%2Framirleite1987-bot%2Fcodemurphy&public=false&webhook_active=false&contents=read&pull_requests=write). Confira **Contents → Read-only** e **Pull requests → Read and write**. O Actions dispara as revisões, então o webhook pode ficar desativado.
+   Depois de criar, abra **General → Display information**, clique em **Upload a logo** e envie [docs/assets/codemurphy-logo.png](assets/codemurphy-logo.png) (512×512). Use `#5B21B6` em **Badge background color**. O nome e o ícone aparecem em cada revisão como **codemurphy** com o selo **bot**, no lugar de `github-actions`. O selo é do GitHub e não pode ser removido.
 2. Em **Install App**, instale o App apenas nos repositórios que devem receber revisões. Confira se o endereço do App termina em `/apps/codemurphy`. A disponibilidade do nome é determinada pelo GitHub.
 3. Em **General → Private keys**, gere a chave privada do App. Guarde o arquivo PEM em local seguro. Copie o **Client ID** da página de configuração do App.
 4. Nos [segredos do Actions](https://github.com/ramirleite1987-bot/codemurphy/settings/secrets/actions), salve as entradas abaixo. Nunca envie o PEM por chat, em um PR ou no repositório.
@@ -33,6 +34,52 @@ gh api repos/ramirleite1987-bot/codemurphy/pulls/123/reviews \
 - Se a revisão estiver incompleta, o job informa a causa e suspende o veredito. Não há uma segunda tentativa como comentário avulso.
 
 O efeito da decisão nas regras de merge depende das proteções da branch. O workflow não executa merge. Desative novas execuções removendo a variável `CODEMURPHY_APP_CLIENT_ID` e cancele jobs em andamento caso necessário.
+
+## Ativar no leadman (ou em outro projeto com o workflow de observação)
+
+Projetos que seguem [o exemplo com settings](../examples/github-review-settings.yml) publicam hoje com o token padrão (`github-actions[bot]`) ou ficam só em observação. Para revisar como `codemurphy[bot]` com veredito por score:
+
+1. Instale o App no repositório (**Install App → Configure → Only select repositories**).
+2. Em **Settings → Secrets and variables → Actions** do repositório, crie o segredo `CODEMURPHY_APP_PRIVATE_KEY` (PEM completo) e a variável `CODEMURPHY_APP_CLIENT_ID` (Client ID do App).
+3. No job `review` do workflow, adicione antes da Action os dois passos abaixo e passe o token. Atualize o SHA da Action para a versão com `review.approval`.
+
+```yaml
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CODEMURPHY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CODEMURPHY_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+      - name: Verify CodeMurphy identity
+        if: steps.app.outputs.app-slug != 'codemurphy' || steps.app.outputs.token == ''
+        run: |
+          echo "::error::Expected an installation token for codemurphy[bot]."
+          exit 1
+      - id: review
+        uses: ramirleite1987-bot/codemurphy@COMMIT_SHA
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          publisher-login: ${{ steps.app.outputs.app-slug }}[bot]
+          trusted-base: main
+          publish: 'true'              # 'false' mantém a observação, já com o score no resumo
+          review-mode: approve-reject
+          publish-scope: primary
+          incremental: 'false'
+          cline-api-key: ${{ secrets.CLINE_API_KEY }}
+```
+
+4. No `.codemurphy.json` da branch base, ative a regra de aprovação. Com um único modelo (sem `verify_with`), use `require_verifier: false`:
+
+```json
+"review": {
+  "approval": {"min_score": 80, "require_verifier": false}
+}
+```
+
+Para observar antes de publicar, mantenha `publish: 'false'`: o resumo da execução mostra o score, os comentários pendentes e se o CodeMurphy aprovaria. Veja [aprovação por score](review-modes.md#aprovação-por-score-reviewapproval).
+
+Comentários de outros workflows (por exemplo, um relatório de evals publicado com `${{ github.token }}`) continuam como `github-actions[bot]`. Para que também apareçam como CodeMurphy, use o mesmo token do App nesses passos.
 
 ## Usar em outro projeto
 

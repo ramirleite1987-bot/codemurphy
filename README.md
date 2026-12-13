@@ -276,6 +276,10 @@ baixar Python; use `system-python: 'false'` para sempre usar setup-python.
 A Action avulsa mantém `comment` como padrão e o workflow do CodeMurphy escolhe `approve-reject`. Para aprovar ou solicitar mudanças de acordo com
 uma revisão completa e verificada, selecione `approve-reject`. Os dois modos
 exigem publicação explícita. Veja [modos de revisão](docs/review-modes.md).
+Com `review.approval`, o veredito passa a ser por score (0 a 100): o
+CodeMurphy aprova quando o score atinge o mínimo e todos os comentários
+anteriores pertinentes foram resolvidos, corrigidos ou respondidos. Veja
+[aprovação por score](docs/review-modes.md#aprovação-por-score-reviewapproval).
 
 ### Telemetria e dashboard (PostHog)
 

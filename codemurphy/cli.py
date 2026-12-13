@@ -9,13 +9,14 @@ import sys
 import time
 
 from . import __version__
+from . import approval as approval_gate
 from .benchmark import BenchmarkError, evaluate, load_suite, read_json
 from .config import BASE_CONFIG_KEY_ENVS, ConfigError, SEVERITIES, SHA, load_config
 from .context import local_refs
 from .dependencies import DependencyError, add_command as add_dependency_command
 from .diff import from_unified
 from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, Skipped, already_reviewed, changed_since,
-                     github_refs, last_reviewed_head, publish, review_publisher, reviews_since, scope_to, snapshot)
+                     finding_fingerprint, github_refs, last_reviewed_head, publish, review_publisher, reviews_since, scope_to, snapshot)
 from .gitlocal import GitError, blob_at, root_of, snapshot as git_snapshot
 from .history import VERDICTS, calibrate, feedback, metrics, record
 from .redact import redact
@@ -212,6 +213,8 @@ def _github(args):
         report["limited"] = limited
     if pr.diff_base is not None:
         report["source"]["diff_base"] = pr.diff_base
+    if config.approval is not None:
+        _score(api, pr, report, config, args, publisher, static_only)
     primary = args.publish_scope == "primary" and args.publish
     ids = [config.primary] if primary and not static_only else list(report["models"])
     findings = publication_findings(report, args.publish_scope) if args.publish else report["findings"]
@@ -235,6 +238,27 @@ def _github(args):
                 report["warnings"].append(str(exc))
     _emit(report, args)
     return code
+
+
+def _score(api, pr, report, config, args, publisher, static_only):
+    """Attach the score-based verdict (review.approval) to the report, in report-only runs too."""
+    policy = config.approval
+    findings = publication_findings(report, args.publish_scope)
+    current = {finding_fingerprint(issue, pr.files) for issue in findings}
+    rows, checked = [], True
+    if policy.require_addressed:
+        try:
+            threads = approval_gate.fetch_threads(api, pr.repo, pr.number)
+        except (GitHubError, ValueError) as exc:
+            checked = False
+            report["warnings"].append(f"Earlier review threads unavailable: {exc}")
+        else:
+            rows = approval_gate.classify(threads, publisher=publisher or "codemurphy[bot]", pr_author=pr.author,
+                                          current=current, policy=policy)
+            if policy.check_threads and not static_only and config.primary:
+                model = next(m for m in config.models if m.id == config.primary)
+                report["warnings"].extend(approval_gate.judge(rows, pr.files, model, config))
+    report["approval"] = approval_gate.decide(findings, rows, policy, threads_checked=checked)
 
 
 def _bench_markdown(result):

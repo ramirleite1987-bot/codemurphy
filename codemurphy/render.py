@@ -57,18 +57,72 @@ def comment(issue, *, language="English", compact=False):
     return body
 
 
+_PT_REASONS = {
+    "still reported by this review": "ainda apontado nesta revisão",
+    "unresolved reviewer thread": "comentário de revisor ainda não resolvido",
+    "answered, needs a check": "respondido, aguardando verificação",
+    "no reply and the line did not change": "sem resposta e a linha não mudou",
+    "too many threads to re-check": "comentários demais para verificar",
+    "re-check failed": "a verificação falhou",
+    "the re-check gave no answer": "a verificação não respondeu",
+    "not addressed": "não resolvido",
+}
+_THREAD_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.\-/]+(#discussion_r[0-9]+)?\Z")
+
+
+def approval_lines(approval, *, pt=False):
+    """Score and earlier threads behind a score-based verdict, as Markdown lines."""
+    threads = approval["threads"]
+    states = threads["states"]
+    done = sum(states.get(k, 0) for k in ("resolved", "fixed", "answered"))
+    if pt:
+        lines = [f"**Score:** {approval['score']}/100 (mínimo {approval['min_score']}) · "
+                 f"{approval['findings']} achado(s) publicável(is)."]
+        if not threads["checked"]:
+            lines.append("**Comentários anteriores:** não foi possível consultá-los.")
+        elif threads["total"]:
+            lines.append(f"**Comentários anteriores:** {done} de {threads['total']} resolvidos, corrigidos ou respondidos.")
+    else:
+        lines = [f"**Score:** {approval['score']}/100 (minimum {approval['min_score']}) · "
+                 f"{approval['findings']} publishable finding(s)."]
+        if not threads["checked"]:
+            lines.append("**Earlier comments:** could not be read.")
+        elif threads["total"]:
+            lines.append(f"**Earlier comments:** {done} of {threads['total']} resolved, fixed or answered.")
+    for row in threads["pending"]:
+        where = f"{plain(row['path'])}:{row['line']}" if row.get("path") else ""
+        title = plain(row.get("title") or "")
+        link = f" ([thread]({row['url']}))" if _THREAD_URL.fullmatch(str(row.get("url") or "")) else ""
+        reason = row.get("reason") or ""
+        reason = plain(_PT_REASONS.get(reason, reason) if pt else reason)
+        lines.append(f"- {where} {title}{link}: {reason}".replace("-  ", "- "))
+    return lines
+
+
 def verdict_summary(report, findings, posted):
     """Keep model diagnostics in the run summary, separate from the PR decision."""
     pt = report.get("language", "").casefold().startswith(("pt", "portugu"))
+    approval = report.get("approval")
+    approve = approval["event"] == "APPROVE" if approval else not findings
     if pt:
-        decision = "Alterações solicitadas" if findings else "Aprovado"
-        detail = (f"Mostrei {posted} de {findings} achados nas linhas alteradas." if findings
-                  else "Nenhum achado atingiu os critérios de bloqueio do projeto.")
+        decision = "Aprovado" if approve else "Alterações solicitadas"
+        if findings:
+            detail = f"Mostrei {posted} de {findings} achados nas linhas alteradas."
+        elif approve:
+            detail = "Nenhum achado atingiu os critérios de bloqueio do projeto."
+        else:
+            detail = "Nenhum achado novo, mas há comentários anteriores pendentes."
     else:
-        decision = "Changes requested" if findings else "Approved"
-        detail = (f"Showing {posted} of {findings} findings inline." if findings
-                  else "No findings met this project's blocking criteria.")
+        decision = "Approved" if approve else "Changes requested"
+        if findings:
+            detail = f"Showing {posted} of {findings} findings inline."
+        elif approve:
+            detail = "No findings met this project's blocking criteria."
+        else:
+            detail = "No new findings, but earlier comments are still open."
     lines = [f"### CodeMurphy · {decision}", "", detail]
+    if approval:
+        lines += [""] + approval_lines(approval, pt=pt)
     if report.get("warnings"):
         lines.append("Confira os avisos de contexto no resumo da execução." if pt
                      else "See the run summary for context warnings.")
@@ -100,6 +154,9 @@ def markdown(report, *, summary=False, issues=None):
                      f"({limited['max_changed_lines']}): models were not called.")
     if report.get("publication"):
         lines.append(f"GitHub review: {plain(report['publication'])}.")
+    if (approval := report.get("approval")) and not (summary and report.get("private_context")):
+        verdict = "approve" if approval["event"] == "APPROVE" else "request changes"
+        lines += ["", f"Score-based verdict: **{verdict}**."] + approval_lines(approval)
     if report["models"]:
         lines += ["", "| Reviewer | Eligible proposals | Failed batches | Tokens in / out | Billed USD | Est. USD | p95 request |",
                   "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
