@@ -28,7 +28,7 @@ permissions:
   contents: read
 jobs:
   release:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, linux, x64, vps]
     timeout-minutes: 10
     permissions:
       contents: write
