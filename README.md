@@ -391,3 +391,22 @@ Endpoints compatíveis com saídas estruturadas, como Ollama, podem usar
 `json_schema: true` no modelo. O esquema exige a lista `findings` na
 revisão e `confirmed` na verificação. A ferramenta continua validando
 se as linhas, citações e evidências existem no diff.
+
+### Versões, tags e releases
+
+A versão fica em `pyproject.toml` e em `codemurphy/__init__.py` (as duas
+precisam bater). Quando uma mudança de versão chega na `main`, o workflow
+`Release` cria a tag `vX.Y.Z` no commit que introduziu a versão e publica a
+release no GitHub, com a mensagem do commit como notas. Ele também cria as
+tags e releases que faltarem de versões anteriores e nunca move uma tag que
+já existe. Todos os workflows deste repositório rodam nos runners self-hosted da VPS
+(`runs-on: [self-hosted, linux, x64, vps]`, broker do vps-infra); o CI não
+roda PRs de forks.
+
+Para rodar à mão: Actions → Release → Run workflow (`dry-run` só mostra o
+plano; `only-head` ignora as versões antigas). Localmente:
+
+```bash
+GITHUB_REPOSITORY=ramirleite1987-bot/codemurphy GITHUB_TOKEN=... \
+  python3 scripts/release.py plan
+```
