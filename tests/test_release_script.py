@@ -138,6 +138,8 @@ class FakeGitHub(BaseHTTPRequestHandler):
             self.state["tags"][body["ref"].removeprefix("refs/tags/")] = obj["object"]
             return self._send(201, {"ref": body["ref"]})
         if path.endswith("/releases"):
+            if body["tag_name"] in self.state.get("forbidden", ()):
+                return self._send(403, {"message": "Resource not accessible by integration"})
             self.state["releases"].append(body)
             return self._send(201, {"html_url": f"https://example/{body['tag_name']}"})
         self._send(404, {"message": "Not Found"})
@@ -223,6 +225,21 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Nada a fazer", out)
         self.assertEqual(len(state["releases"]), 2)
+
+    def test_existing_tag_release_sends_no_target(self):
+        code, _ = self.run_main("apply")
+        self.assertEqual(code, 0)
+        releases = {r["tag_name"]: r for r in FakeGitHub.state["releases"]}
+        self.assertNotIn("target_commitish", releases["v0.1.0"])
+        self.assertEqual(releases["v0.2.0"]["target_commitish"], self.s2)
+
+    def test_one_failing_release_does_not_stop_the_others(self):
+        FakeGitHub.state["forbidden"] = {"v0.1.0"}
+        code, out = self.run_main("apply")
+        self.assertEqual(code, 1)
+        self.assertIn("v0.2.0", FakeGitHub.state["tags"])
+        self.assertEqual([r["tag_name"] for r in FakeGitHub.state["releases"]], ["v0.2.0"])
+        self.assertIn("403", out)
 
     def test_version_mismatch_fails(self):
         (Path(self.repo) / "codemurphy" / "__init__.py").write_text('__version__ = "0.3.0"\n')

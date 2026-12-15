@@ -305,7 +305,7 @@ class GitHub:
             "/releases",
             {
                 "tag_name": tag,
-                "target_commitish": sha,
+                **({"target_commitish": sha} if sha else {}),
                 "name": tag,
                 "body": body,
                 "draft": False,
@@ -373,19 +373,29 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"::warning::{warning}")
         if args.command == "plan":
             return 0
+        failures: list[str] = []
         for action in actions:
-            message = git("log", "-1", "--format=%B", action.sha)
-            if action.create_tag:
-                github.create_tag(action.tag, action.sha, f"CodeMurphy {action.tag}")
-                print(f"Tag {action.tag} criada em {action.sha[:7]}")
-            if action.create_release:
-                url = github.create_release(
-                    action.tag,
-                    action.sha,
-                    release_notes(message, action.previous_tag, action.tag, repo),
-                    action.latest,
-                )
-                print(f"Release {action.tag} publicada {url}".rstrip())
+            try:
+                message = git("log", "-1", "--format=%B", action.sha)
+                if action.create_tag:
+                    github.create_tag(action.tag, action.sha, f"CodeMurphy {action.tag}")
+                    print(f"Tag {action.tag} criada em {action.sha[:7]}")
+                if action.create_release:
+                    url = github.create_release(
+                        action.tag,
+                        # An existing tag fixes the commit; sending it again is not needed.
+                        action.sha if action.create_tag else "",
+                        release_notes(message, action.previous_tag, action.tag, repo),
+                        action.latest,
+                    )
+                    print(f"Release {action.tag} publicada {url}".rstrip())
+            except ReleaseError as error:
+                # One version that fails must not stop the others.
+                failures.append(str(error))
+                print(f"::error::{error}")
+        if failures:
+            print(f"{len(failures)} versão(ões) falharam", file=sys.stderr)
+            return 1
     except (ReleaseError, subprocess.CalledProcessError) as error:
         print(f"::error::{error}", file=sys.stderr)
         return 1
