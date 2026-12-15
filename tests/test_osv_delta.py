@@ -1,5 +1,7 @@
 from pathlib import Path
 import json
+import os
+import shlex
 import sys
 import tempfile
 from unittest import TestCase
@@ -33,7 +35,20 @@ class OfflineOSVTests(TestCase):
             db.writestr("TEST-0001.json", "{}")
 
     def executable(self, code):
-        self.scanner.write_text(f"#!{sys.executable}\n" + code, encoding="utf-8")
+        library_path = os.environ.get("LD_LIBRARY_PATH")
+        if not library_path:
+            self.scanner.write_text(f"#!{sys.executable}\n" + code, encoding="utf-8")
+        else:
+            # A Python from actions/setup-python needs LD_LIBRARY_PATH, which the scan
+            # removes from the scanner's environment: a shell wrapper puts it back.
+            script = self.root / "scanner.py"
+            script.write_text(code, encoding="utf-8")
+            self.scanner.write_text(
+                "#!/bin/sh\n"
+                f"LD_LIBRARY_PATH={shlex.quote(library_path)} "
+                f"exec {shlex.quote(sys.executable)} {shlex.quote(str(script))} \"$@\"\n",
+                encoding="utf-8",
+            )
         self.scanner.chmod(0o700)
 
     def results(self, packages, *, exit_code=0, diagnostic=None):
