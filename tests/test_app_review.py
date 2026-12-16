@@ -26,7 +26,9 @@ class AppReviewTests(unittest.TestCase):
         for path in (".github/workflows/codemurphy.yml", "examples/github-review.yml"):
             with self.subTest(path=path):
                 workflow = YAML(typ="safe").load(ROOT / path)
-                self.assertIn("pull_request_target", workflow["on"])
+                # This repository is public, where GitHub blocks pull_request_target by default since 2026-12-02.
+                trigger = "pull_request" if path.startswith(".github/") else "pull_request_target"
+                self.assertEqual(set(workflow["on"]), {trigger})
                 self.assertNotIn("write", workflow["permissions"].values())
                 job = workflow["jobs"]["review"]
                 self.assertIn("head.repo.full_name == github.repository", job["if"])
@@ -81,6 +83,30 @@ class AppReviewTests(unittest.TestCase):
                                      "--expected-head=" + HEAD, "--expected-base=" + BASE):
                             self.assertIn(flag, result.stdout.splitlines())
                         self.assertNotIn("--incremental", result.stdout.splitlines())
+
+    def test_composite_accepts_same_repository_pull_request_and_refuses_other_events(self):
+        action = YAML(typ="safe").load(ROOT / "action.yml")
+        script = next(step["run"] for step in action["runs"]["steps"] if step.get("id") == "review")
+        with TemporaryDirectory() as folder:
+            cli = Path(folder) / "capture"
+            cli.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+            cli.chmod(0o700)
+            env = dict(GITHUB_ACTION_PATH=str(ROOT), GITHUB_REPOSITORY=REPO, GITHUB_OUTPUT=folder + "/outputs",
+                       RUNNER_TEMP=folder, CM_HEAD=HEAD, CM_BASE=BASE, CM_PR="5", CM_PYTHON=str(cli),
+                       CM_REVIEW_MODE="comment", CM_PUBLISH="false", CM_INCREMENTAL="false", CM_STATIC="true",
+                       CM_SCOPE="primary", CM_TRUSTED_BASE="main", CM_MODE="primary", CM_CONFIG=".codemurphy.json",
+                       CM_DEFAULT_TOKEN="true", CODEMURPHY_GITHUB_TOKEN="t", PATH="/usr/bin:/bin")
+            cases = (("pull_request_target", "false", 0), ("pull_request_target", "true", 0),
+                     ("pull_request", "false", 0), ("pull_request", "true", 2),
+                     ("push", "false", 2), ("workflow_dispatch", "false", 2))
+            for event, forks, expected in cases:
+                with self.subTest(event=event, allow_forks=forks):
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True, text=True,
+                                            env={**env, "GITHUB_EVENT_NAME": event, "CM_ALLOW_FORKS": forks},
+                                            timeout=10)
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                    if expected == 0:
+                        self.assertIn("--static-only", result.stdout.splitlines())
 
     def test_formal_review_posts_one_decision_and_reports_only_new_verdict(self):
         config = json.loads((ROOT / "examples/self-review.json").read_text())

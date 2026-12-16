@@ -202,7 +202,22 @@ def _yaml_string(value):
     return "'" + value.replace("'", "''") + "'"
 
 
-def render_workflow(opts, release, branch, app_slug="codemurphy"):
+# Where the "Review settings" job runs: it decides where the other jobs run, so it cannot read that from the config.
+# A self-hosted choice keeps it off GitHub-hosted minutes too.
+SETTINGS_RUNNERS = {"github": "ubuntu-latest", "vps": "[self-hosted, linux, x64, vps]",
+                    "vps-review": "[self-hosted, linux, x64, vps]"}
+
+
+def _trigger(public):
+    """pull_request_target, except in public repositories, where GitHub blocks it by default since 2026-12-02."""
+    if public:
+        return ("# Public repository: GitHub blocks pull_request_target here by default (since 2026-12-02), so the\n"
+                "# review runs on pull_request. Fork PRs are skipped below; they would bring their own workflow.\n"
+                "on:\n  pull_request:\n")
+    return "on:\n  pull_request_target:\n"
+
+
+def render_workflow(opts, release, branch, app_slug="codemurphy", public=False):
     """The caller workflow, in the shape of examples/github-review-settings.yml, for one repository."""
     if not SHA_RE.fullmatch(release["sha"]) or not VERSION_TAG.fullmatch("v" + release["version"]):
         raise InstallError("Invalid CodeMurphy release")
@@ -228,9 +243,7 @@ def render_workflow(opts, release, branch, app_slug="codemurphy"):
 # With the {APP_VARIABLE} variable and {APP_SECRET} secret, reviews are posted as {app_slug}[bot].
 # Every CodeMurphy uses: is pinned to the same full SHA; update them together.
 name: CodeMurphy review
-on:
-  pull_request_target:
-    branches: [{base}]
+{_trigger(public)}    branches: [{base}]
     types: [opened, synchronize, reopened, ready_for_review]
 concurrency:
   group: codemurphy-${{{{ github.event.pull_request.number }}}}
@@ -245,7 +258,7 @@ jobs:
     if: >-
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: {SETTINGS_RUNNERS[opts["runner"]]}
     timeout-minutes: 2
     outputs:
       runs-on: ${{{{ steps.read.outputs.runs-on }}}}
@@ -483,7 +496,7 @@ def install(github, opts, release, *, app=None, panel_secrets=None, now=None):
                            "or use the Models tab.", HTTPStatus.CONFLICT)
     config = _exists(github, f"/repos/{repo}/contents/{CONFIG_PATH}?ref={ref}", None)
     keep_config = config is not None and not opts["replace_config"]
-    workflow_text = render_workflow(opts, release, branch, slug)
+    workflow_text = render_workflow(opts, release, branch, slug, public=not meta.get("private", True))
     config_text = json.dumps(build_config(opts), indent=2, ensure_ascii=False) + "\n"
 
     head = github.call(f"/repos/{repo}/git/ref/heads/{ref}")["object"]["sha"]

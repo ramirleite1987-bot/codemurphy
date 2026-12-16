@@ -373,10 +373,12 @@ class Panel:
         release = self.install_release()
         try:
             if path == "/api/install/preview":
-                branch = self.github.call(f"/repos/{opts['repo']}")["default_branch"]
+                meta = self.github.call(f"/repos/{opts['repo']}")
+                branch = meta["default_branch"]
                 slug = (self.install_settings["app"] or {}).get("slug") or "codemurphy"
                 return {"release": release, "branch": branch,
-                        "workflow": installer.render_workflow(opts, release, branch, slug),
+                        "workflow": installer.render_workflow(opts, release, branch, slug,
+                                                              public=not meta.get("private", True)),
                         "config": json.dumps(installer.build_config(opts), indent=2, ensure_ascii=False) + "\n"}
             return installer.install(self.github, opts, release, app=self.install_settings["app"],
                                      panel_secrets=self.install_secrets)
