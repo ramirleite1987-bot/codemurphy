@@ -158,6 +158,30 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(step["with"]["posthog-host"], "https://us.i.posthog.com")
         self.assertEqual(data["on"]["pull_request_target"]["branches"], ["main"])
 
+    def test_public_repositories_use_pull_request_and_private_ones_pull_request_target(self):
+        try:
+            from ruamel.yaml import YAML
+        except ImportError:
+            self.skipTest("ruamel.yaml not installed")
+        private = YAML(typ="safe").load(self.render())
+        public = YAML(typ="safe").load(installer.render_workflow(options(), RELEASE, "main", public=True))
+        self.assertEqual(set(private["on"]), {"pull_request_target"})
+        self.assertEqual(set(public["on"]), {"pull_request"})
+        self.assertEqual(public["on"]["pull_request"]["branches"], ["main"])
+        # Fork PRs stay out: on pull_request they would bring their own workflow file.
+        self.assertIn("head.repo.full_name == github.repository", public["jobs"]["settings"]["if"])
+
+    def test_settings_job_runs_where_the_install_chose(self):
+        try:
+            from ruamel.yaml import YAML
+        except ImportError:
+            self.skipTest("ruamel.yaml not installed")
+        for runner, expected in (("github", "ubuntu-latest"), ("vps", ["self-hosted", "linux", "x64", "vps"]),
+                                 ("vps-review", ["self-hosted", "linux", "x64", "vps"])):
+            with self.subTest(runner=runner):
+                data = YAML(typ="safe").load(self.render(runner=runner))
+                self.assertEqual(data["jobs"]["settings"]["runs-on"], expected)
+
     def test_rejects_an_invalid_release_or_slug(self):
         with self.assertRaises(installer.InstallError):
             installer.render_workflow(options(), {"sha": "main", "version": "0.9.0"}, "main")
@@ -177,6 +201,7 @@ class Fake:
         self.fail = set(fail)
         self.calls = []
         self.token = "ghs_panel"
+        self.private = True
 
     def call(self, path, method="GET", body=None):
         self.calls.append((method, path, body))
@@ -185,7 +210,7 @@ class Fake:
         if path.startswith(f"/repos/{installer.ACTION_REPO}/tags"):
             return self.tags
         if path == f"/repos/{REPO}":
-            return {"default_branch": "main", "private": True, "permissions": {"push": True, "admin": True}}
+            return {"default_branch": "main", "private": self.private, "permissions": {"push": True, "admin": True}}
         if "/contents/" in path and method == "GET":
             name = path.split("/contents/")[1].split("?")[0]
             if name in self.files:
@@ -249,6 +274,17 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(pull["base"], "main")
         self.assertIn("OPENAI_API_KEY", pull["body"])
         self.assertEqual(result["steps"], [])
+
+    def test_workflow_trigger_follows_the_repository_visibility(self):
+        for private, trigger in ((True, "pull_request_target:"), (False, "pull_request:")):
+            with self.subTest(private=private):
+                fake = Fake()
+                fake.private = private
+                self.install(fake)
+                puts = {p.split("/contents/")[1]: b for m, p, b in fake.writes("PUT")}
+                text = base64.b64decode(puts[installer.WORKFLOW_PATH]["content"]).decode()
+                on = text.split("\non:\n", 1)[1].splitlines()[0].strip()
+                self.assertEqual(on, trigger)
 
     def test_existing_workflow_needs_replace_and_existing_config_is_kept(self):
         fake = Fake(files={installer.WORKFLOW_PATH, installer.CONFIG_PATH})

@@ -117,8 +117,16 @@ runs:
         CM_INCREMENTAL: '${{ inputs.incremental }}'
         CM_PYTHON: '${{ steps.python.outputs.bin }}'
       run: |
-        if [[ "$GITHUB_EVENT_NAME" != pull_request_target || -z "$CM_PR" || -z "$CM_HEAD" || -z "$CM_BASE" ]]; then
-          echo "CodeMurphy requires a pull_request_target workflow on a trusted base branch." >&2
+        # pull_request_target is the default. Since 2026-12-02 GitHub blocks it in public repositories without an
+        # Actions event policy, so pull_request is accepted too, for PRs from branches of the same repository only:
+        # fork PRs run there without secrets and with a workflow file the fork controls.
+        if [[ ( "$GITHUB_EVENT_NAME" != pull_request_target && "$GITHUB_EVENT_NAME" != pull_request ) ||
+              -z "$CM_PR" || -z "$CM_HEAD" || -z "$CM_BASE" ]]; then
+          echo "CodeMurphy requires a pull_request_target (or same-repository pull_request) workflow on a trusted base branch." >&2
+          exit 2
+        fi
+        if [[ "$GITHUB_EVENT_NAME" == pull_request && "$CM_ALLOW_FORKS" == true ]]; then
+          echo "::error::allow-forks needs pull_request_target; on pull_request fork PRs bring their own workflow file."
           exit 2
         fi
         for value in "$CM_STATIC" "$CM_PUBLISH" "$CM_ALLOW_FORKS" "$CM_INCREMENTAL"; do

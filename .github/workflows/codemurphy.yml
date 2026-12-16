@@ -1,6 +1,9 @@
 name: CodeMurphy
+# This repository is public: since 2026-12-02 GitHub blocks pull_request_target there unless an Actions event
+# policy allows it (runs end in startup_failure with no jobs). pull_request gets the secrets for branches of this
+# repository; the job below skips fork PRs and still runs only the action at the base commit.
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
 concurrency:

@@ -204,7 +204,18 @@ configuração `.codemurphy.json` da branch base confiável.
 
 O workflow usa `pull_request_target` e lê o diff pela API. Mantenha o job
 isolado e execute apenas código da base confiável. Rascunhos e forks ficam
-de fora. Para medir a qualidade em observação, use `publish: 'false'` e
+de fora.
+
+**Repositórios públicos:** desde 02/12/2026 o GitHub bloqueia
+`pull_request_target` por padrão em repositórios públicos sem uma política de
+eventos do Actions (a execução termina em `startup_failure`, sem jobs). Nesses
+repositórios use `on: pull_request` com o filtro
+`github.event.pull_request.head.repo.full_name == github.repository` no job:
+PRs de branches do próprio repositório recebem os segredos e forks ficam de
+fora. A Action aceita `pull_request` (sem `allow-forks`) e o assistente do
+painel escolhe o gatilho pela visibilidade do repositório. A alternativa é
+liberar o evento só para o arquivo do workflow em **Settings → Actions →
+General → Policies** (ou `POST /repos/{owner}/{repo}/actions/policies`). Para medir a qualidade em observação, use `publish: 'false'` e
 `mode: compare` com permissão de leitura. O modo `static-only` serve para
 testar sem chaves de modelos e não produz vereditos.
 
