@@ -351,7 +351,7 @@ def load_config(raw=None):
             raw = json.loads(raw)
         except ValueError as exc:
             raise ConfigError(f"Invalid config JSON: {exc.msg if isinstance(exc, json.JSONDecodeError) else 'invalid value'}") from None
-    obj(raw, "models primary review context workflow", "config")
+    obj(raw, "models primary review context workflow changelog", "config")
     review = obj(raw.get("review", {}), "categories include exclude include_pr_text language instructions rules min_severity "
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
                  "max_parallel timeout structured_comments anchored_evidence verify_with verify_paths deadline max_changed_lines "

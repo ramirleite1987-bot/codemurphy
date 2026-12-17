@@ -25,6 +25,7 @@ from .review import publication_findings, run_review
 from . import telemetry
 from .posthog_dashboard import add_command as add_posthog_command
 from .panel import add_command as add_panel_command
+from .changelog import add_command as add_changelog_command
 
 _CONFIG_LIMIT = 128_000
 
@@ -383,6 +384,7 @@ def build_parser():
     add_dependency_command(sub)
     add_posthog_command(sub)
     add_panel_command(sub)
+    add_changelog_command(sub)
 
     bench = sub.add_parser("benchmark", help="Score model and imported findings on a labeled suite")
     bench.add_argument("suite")
