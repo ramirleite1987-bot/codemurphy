@@ -3,7 +3,7 @@
 # so the CodeMurphy panel can change them by pull request. The defaults keep observation (nothing posted).
 # The model key stays a repository secret: when it is empty, the review step warns and finishes green.
 # With the CODEMURPHY_APP_CLIENT_ID variable and CODEMURPHY_APP_PRIVATE_KEY secret set (docs/github-app.md),
-# reviews are posted as codemurphy[bot]; approve-reject requires the App. Pin all uses: to the same full SHA.
+# reviews are posted as codemurphy-review[bot]; approve-reject requires the App. Pin all uses: to the same full SHA.
 name: CodeMurphy review
 on:
   pull_request_target:
@@ -64,9 +64,9 @@ jobs:
           permission-contents: read
           permission-pull-requests: write
       - name: Verify CodeMurphy identity
-        if: vars.CODEMURPHY_APP_CLIENT_ID != '' && (steps.app.outputs.app-slug != 'codemurphy' || steps.app.outputs.token == '')
+        if: vars.CODEMURPHY_APP_CLIENT_ID != '' && (steps.app.outputs.app-slug != 'codemurphy-review' || steps.app.outputs.token == '')
         run: |
-          echo "::error::Expected an installation token for codemurphy[bot]."
+          echo "::error::Expected an installation token for codemurphy-review[bot]."
           exit 1
       - id: review
         uses: ramirleite1987-bot/codemurphy@COMMIT_SHA

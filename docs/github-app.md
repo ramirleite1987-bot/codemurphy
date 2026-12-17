@@ -1,12 +1,12 @@
 # Publicar como CodeMurphy no GitHub
 
-O autor de uma revisão é a identidade do token que a enviou. No [workflow deste repositório](../.github/workflows/codemurphy.yml), o Actions executa o job e o GitHub App publica a decisão como `codemurphy[bot]`. O GitHub controla a apresentação do selo de bot. A opção `publisher-login` identifica o autor para evitar duplicatas. Ela não muda a autoria.
+O autor de uma revisão é a identidade do token que a enviou. No [workflow deste repositório](../.github/workflows/codemurphy.yml), o Actions executa o job e o GitHub App publica a decisão como `codemurphy-review[bot]`. O GitHub controla a apresentação do selo de bot. A opção `publisher-login` identifica o autor para evitar duplicatas. Ela não muda a autoria.
 
 ## Ativar neste repositório
 
-1. Use o GitHub App da sua conta com o identificador `codemurphy`. Se ainda não existir, [abra o cadastro preenchido do CodeMurphy](https://github.com/settings/apps/new?name=CodeMurphy&url=https%3A%2F%2Fgithub.com%2Framirleite1987-bot%2Fcodemurphy&public=false&webhook_active=false&contents=read&pull_requests=write). Confira **Contents → Read-only** e **Pull requests → Read and write**. O Actions dispara as revisões, então o webhook pode ficar desativado.
+1. Use o GitHub App [`codemurphy-review`](https://github.com/apps/codemurphy-review) da conta `ramirleite1987-bot` (o nome `codemurphy` é reservado pelo GitHub para a conta @codemurphy). Ele aceita instalação em qualquer conta, para atender também a RLM-IT. Para recriar, [abra o cadastro preenchido](https://github.com/settings/apps/new?name=codemurphy-review&url=https%3A%2F%2Fgithub.com%2Framirleite1987-bot%2Fcodemurphy&public=true&webhook_active=false&contents=read&pull_requests=write). Confira **Contents → Read-only** e **Pull requests → Read and write**. O Actions dispara as revisões, então o webhook pode ficar desativado.
    Depois de criar, abra **General → Display information**, clique em **Upload a logo** e envie [docs/assets/codemurphy-logo.png](assets/codemurphy-logo.png) (512×512). Use `#5B21B6` em **Badge background color**. O nome e o ícone aparecem em cada revisão como **codemurphy** com o selo **bot**, no lugar de `github-actions`. O selo é do GitHub e não pode ser removido.
-2. Em **Install App**, instale o App apenas nos repositórios que devem receber revisões. Confira se o endereço do App termina em `/apps/codemurphy`. A disponibilidade do nome é determinada pelo GitHub.
+2. Em **Install App**, instale o App apenas nos repositórios que devem receber revisões. Confira se o endereço do App termina em `/apps/codemurphy-review`. A disponibilidade do nome é determinada pelo GitHub.
 3. Em **General → Private keys**, gere a chave privada do App. Guarde o arquivo PEM em local seguro. Copie o **Client ID** da página de configuração do App.
 4. Nos [segredos do Actions](https://github.com/ramirleite1987-bot/codemurphy/settings/secrets/actions), salve as entradas abaixo. Nunca envie o PEM por chat, em um PR ou no repositório.
 5. Nas [variáveis do Actions](https://github.com/ramirleite1987-bot/codemurphy/settings/variables/actions), cadastre `CODEMURPHY_APP_CLIENT_ID` com o Client ID. O workflow fica inativo enquanto essa variável estiver vazia.
@@ -26,7 +26,7 @@ Em uma PR interna, confira o autor e o estado na linha do tempo da PR. Para cons
 
 ```sh
 gh api repos/ramirleite1987-bot/codemurphy/pulls/123/reviews \
-  --jq '.[] | select(.user.login=="codemurphy[bot]") | [.state, .commit_id]'
+  --jq '.[] | select(.user.login=="codemurphy-review[bot]") | [.state, .commit_id]'
 ```
 
 - `APPROVED` indica revisão completa sem achados que atinjam os critérios de bloqueio.
@@ -37,7 +37,7 @@ O efeito da decisão nas regras de merge depende das proteções da branch. O wo
 
 ## Ativar no leadman (ou em outro projeto com o workflow de observação)
 
-Projetos que seguem [o exemplo com settings](../examples/github-review-settings.yml) publicam hoje com o token padrão (`github-actions[bot]`) ou ficam só em observação. Para revisar como `codemurphy[bot]` com veredito por score:
+Projetos que seguem [o exemplo com settings](../examples/github-review-settings.yml) publicam hoje com o token padrão (`github-actions[bot]`) ou ficam só em observação. Para revisar como `codemurphy-review[bot]` com veredito por score:
 
 1. Instale o App no repositório (**Install App → Configure → Only select repositories**).
 2. Em **Settings → Secrets and variables → Actions** do repositório, crie o segredo `CODEMURPHY_APP_PRIVATE_KEY` (PEM completo) e a variável `CODEMURPHY_APP_CLIENT_ID` (Client ID do App).
@@ -52,9 +52,9 @@ Projetos que seguem [o exemplo com settings](../examples/github-review-settings.
           permission-contents: read
           permission-pull-requests: write
       - name: Verify CodeMurphy identity
-        if: steps.app.outputs.app-slug != 'codemurphy' || steps.app.outputs.token == ''
+        if: steps.app.outputs.app-slug != 'codemurphy-review' || steps.app.outputs.token == ''
         run: |
-          echo "::error::Expected an installation token for codemurphy[bot]."
+          echo "::error::Expected an installation token for codemurphy-review[bot]."
           exit 1
       - id: review
         uses: ramirleite1987-bot/codemurphy@COMMIT_SHA

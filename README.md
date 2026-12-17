@@ -189,7 +189,7 @@ o PR. Veja os [critérios de publicação](docs/review-modes.md).
 ## GitHub Actions
 
 O [workflow deste repositório](.github/workflows/codemurphy.yml) usa um
-GitHub App para publicar como **`codemurphy[bot]`**. Ele envia uma aprovação
+GitHub App para publicar como **`codemurphy-review[bot]`**. Ele envia uma aprovação
 ou solicita alterações na PR. Os apontamentos de linha aparecem na mesma
 revisão. O veredito exige cobertura integral e verificação dos candidatos
 do modelo principal. Uma falha suspende a publicação. Achados altos ou

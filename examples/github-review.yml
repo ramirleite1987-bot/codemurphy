@@ -24,9 +24,9 @@ jobs:
           permission-contents: read
           permission-pull-requests: write
       - name: Verify CodeMurphy identity
-        if: steps.app.outputs.app-slug != 'codemurphy' || steps.app.outputs.token == ''
+        if: steps.app.outputs.app-slug != 'codemurphy-review' || steps.app.outputs.token == ''
         run: |
-          echo "::error::Expected an installation token for codemurphy[bot]."
+          echo "::error::Expected an installation token for codemurphy-review[bot]."
           exit 1
       - uses: ramirleite1987-bot/codemurphy@68a9ec6ada1dbcd718fc196739d7d4f216a9d4d3 # v0.6.1
         with:

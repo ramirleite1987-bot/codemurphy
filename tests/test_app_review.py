@@ -42,7 +42,7 @@ class AppReviewTests(unittest.TestCase):
                 self.assertEqual(app["with"]["permission-pull-requests"], "write")
                 self.assertEqual(app["with"]["permission-contents"], "read")
                 self.assertNotIn("owner", app["with"])
-                self.assertIn("steps.app.outputs.app-slug != 'codemurphy'", guard["if"])
+                self.assertIn("steps.app.outputs.app-slug != 'codemurphy-review'", guard["if"])
                 self.assertIn("steps.app.outputs.token == ''", guard["if"])
                 self.assertIn("exit 1", guard["run"])
                 args = review["with"]
