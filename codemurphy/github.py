@@ -42,11 +42,11 @@ class GitHub:
         self._trees = {}
         self._commits = {}
 
-    def request(self, path, body=None):
+    def request(self, path, body=None, *, method=None):
         try:
             return self.transport("https://api.github.com" + path, headers={
                 **self.headers, **({"Content-Type": "application/json"} if body is not None else {})},
-                method="POST" if body is not None else "GET", body=body, limit=8_000_000)
+                method=method or ("POST" if body is not None else "GET"), body=body, limit=8_000_000)
         except RequestError as exc:
             raise GitHubError(f"GitHub {exc}", exc.status) from None
 

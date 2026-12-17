@@ -60,6 +60,12 @@ para os endpoints oficiais). Ajuste
 `token_parameter` para `max_tokens` ou `max_completion_tokens` se o endpoint
 exigir um campo específico. Para Anthropic, o adapter usa a API Messages.
 
+## Linha de changelog
+
+Com uma seção `changelog` na configuração, `codemurphy changelog` confere a linha do PR para o
+histórico de versões (por exemplo `Histórico: <frase>`) e, com o modelo principal, escreve ou corrige essa
+linha na descrição do PR. Veja [a linha de changelog](docs/changelog.md).
+
 ## Contexto e regras
 
 `context.files` lê os arquivos permitidos na base do diff. `context.linked`

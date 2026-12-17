@@ -1,0 +1,55 @@
+name: CodeMurphy changelog
+description: >-
+  Checks the changelog line of a pull request (the "changelog" section of the CodeMurphy config, read from the trusted
+  base branch) and, with the primary model, writes or corrects it in the PR description. Fails when the line is still
+  missing or unusable.
+inputs:
+  github-token:
+    description: >-
+      Token that reads the config and the PR and, with publish, edits the PR description (pull requests write).
+      An edit made with the workflow token starts no new workflow run, so this job's result is the check.
+    default: '${{ github.token }}'
+  trusted-base:
+    description: Branch the config is read from.
+    required: true
+  config-path:
+    description: Config file at the base commit.
+    default: .codemurphy.json
+  publish:
+    description: Write the corrected line into the PR description.
+    default: 'true'
+  openai-api-key:
+    default: ''
+  anthropic-api-key:
+    default: ''
+  openrouter-api-key:
+    default: ''
+  cline-api-key:
+    default: ''
+  compatible-api-key:
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CODEMURPHY_GITHUB_TOKEN: '${{ inputs.github-token }}'
+        CODEMURPHY_MODEL_API_KEY: '${{ inputs.compatible-api-key }}'
+        OPENAI_API_KEY: '${{ inputs.openai-api-key }}'
+        ANTHROPIC_API_KEY: '${{ inputs.anthropic-api-key }}'
+        OPENROUTER_API_KEY: '${{ inputs.openrouter-api-key }}'
+        CLINE_API_KEY: '${{ inputs.cline-api-key }}'
+        CM_PR: '${{ github.event.pull_request.number }}'
+        CM_TRUSTED_BASE: '${{ inputs.trusted-base }}'
+        CM_CONFIG: '${{ inputs.config-path }}'
+        CM_PUBLISH: '${{ inputs.publish }}'
+      run: |
+        if [[ -z "$CM_PR" ]]; then
+          echo "::error::The CodeMurphy changelog check runs on pull_request or pull_request_target events."
+          exit 2
+        fi
+        args=(changelog "--repo=$GITHUB_REPOSITORY" "--pr=$CM_PR" "--trusted-base=$CM_TRUSTED_BASE"
+              "--config-path=$CM_CONFIG" "--summary=$GITHUB_STEP_SUMMARY")
+        if [[ "$CM_PUBLISH" == true ]]; then args+=(--publish); fi
+        cd -- "$GITHUB_ACTION_PATH/.."
+        python3 -E -s -m codemurphy "${args[@]}"
