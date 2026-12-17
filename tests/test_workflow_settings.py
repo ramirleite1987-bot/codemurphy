@@ -180,7 +180,7 @@ class ExampleWorkflowTests(unittest.TestCase):
         steps = workflow["jobs"]["review"]["steps"]
         app, guard, review = steps[:3]
         self.assertIn("vars.CODEMURPHY_APP_CLIENT_ID != ''", app["if"])
-        self.assertIn("steps.app.outputs.app-slug != 'codemurphy'", guard["if"])
+        self.assertIn("steps.app.outputs.app-slug != 'codemurphy-review'", guard["if"])
         args = review["with"]
         self.assertEqual(args["github-token"], "${{ steps.app.outputs.token || github.token }}")
         self.assertEqual(args["publish"], "${{ needs.settings.outputs.publish }}")
