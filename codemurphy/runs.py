@@ -55,6 +55,10 @@ CAUSES = tuple((re.compile(pattern, re.IGNORECASE), kind, title, cause) for patt
     (r"Malformed review JSON|Invalid (review|verification) envelope|Unrecognized provider response", "format",
      "Resposta do modelo fora do formato",
      "O modelo não devolveu o JSON esperado. json_schema ou json_mode, ou outro modelo, costumam resolver."),
+    (r"Partial coverage:", "coverage", "Parte do diff não foi verificada",
+     "Linhas do PR ficaram fora da verificação: um arquivo grande demais, para o qual o GitHub não envia o patch "
+     "(em geral um lockfile), ou um diff maior que os limites da revisão. Arquivo gerado entra em review.exclude, na "
+     "configuração da branch base: mudar só no PR não tem efeito."),
     (r"lost communication|runner has received a shutdown|no space left", "runner", "Falha no runner",
      "O runner caiu, ficou sem disco ou perdeu a conexão durante o job."),
 ))
