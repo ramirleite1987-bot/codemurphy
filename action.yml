@@ -171,7 +171,7 @@ runs:
         cd -- "$GITHUB_ACTION_PATH"
         status=0
         "${CM_PYTHON:-python}" -E -s -m codemurphy "${args[@]}" || status=$?
-        # A failed model request or a partial diff is not a clean PR: say so on the run, even when the caller tolerates the failure.
+        # A failed model request, a partial diff or no reviewable file is not a clean PR: say so on the run, even when the caller tolerates the failure.
         if [[ -s "$report" ]]; then
           "${CM_PYTHON:-python}" -I -c '
         import json, sys
@@ -188,6 +188,11 @@ runs:
             print(f"::warning title=CodeMurphy::Partial coverage: {omitted} of {total} eligible changed lines were not checked "
                   f"({cut} files with an incomplete patch, {missing} of them without any). GitHub sends no patch for a very large file: "
                   "if it is generated, add it to review.exclude in the configuration of the base branch.")
+        files = coverage.get("files")
+        if report.get("mode") != "static" and files and files == coverage.get("excluded_files"):
+            print(f"::warning title=CodeMurphy::No reviewable files: none of the {files} changed files is covered by review.include and "
+                  "review.exclude, so the model was not called. To review them, add their paths to review.include in the "
+                  "configuration of the base branch.")
         ' "$report" || true
         fi
         exit "$status"

@@ -68,7 +68,8 @@ comentários pendentes com o link de cada um.
 Com `review.approval`, arquivos deixados de fora por `review.include` ou
 `review.exclude` (testes, documentação, imagens) não suspendem o veredito:
 o score vale para o que o projeto escolheu revisar. Diff parcial ou arquivo
-sem texto revisável continuam suspendendo.
+sem texto revisável continuam suspendendo. Se todos os arquivos do PR ficam de
+fora, não há veredito: o comentário no PR e o log da execução dizem o motivo.
 
 `require_verifier: false` permite o veredito com um único modelo, sem
 `review.verify_with`. Se `verify_with` estiver configurado, o verificador

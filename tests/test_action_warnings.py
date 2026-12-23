@@ -11,6 +11,7 @@ import unittest
 from codemurphy import runs
 from codemurphy.config import load_config
 from codemurphy.diff import parse_patch
+from codemurphy.providers import Reply
 from codemurphy.review import run_review
 
 ACTION = Path(__file__).resolve().parents[1] / "action.yml"
@@ -26,6 +27,12 @@ def annotations(report):
     return done.stdout.splitlines()
 
 
+def model_review(*paths):
+    config = {"models": [{"id": "m", "provider": "openai-compatible", "model": "x"}], "review": {"include": ["apps/**"]}}
+    files = [parse_patch(path, "@@ -0,0 +1 @@\n+x = 1", 1) for path in paths]
+    return run_review(load_config(config), files, provider=lambda *a, **k: Reply('{"findings": []}', 1, 1))
+
+
 def static_review(exclude=()):
     files = [parse_patch("app.py", "@@ -0,0 +1 @@\n+x = 1", 1), parse_patch("desktop/Cargo.lock", None, 6179)]
     return run_review(load_config({"review": {"exclude": list(exclude)}}), files, static_only=True)
@@ -39,6 +46,15 @@ class ActionWarningTests(unittest.TestCase):
 
     def test_excluding_the_lockfile_leaves_nothing_to_warn_about(self):
         self.assertEqual(annotations(static_review(["**/Cargo.lock"])), [])
+
+    def test_a_pr_outside_the_include_rules_is_explained_and_diagnosed(self):
+        [line] = annotations(model_review("desktop/app.rs", "desktop/lib.rs"))
+        self.assertTrue(line.startswith("::warning title=CodeMurphy::No reviewable files: none of the 2 changed files"), line)
+        self.assertEqual(runs.diagnose(line)[0], "scope")
+
+    def test_one_reviewable_file_or_a_static_check_leaves_nothing_to_warn_about(self):
+        self.assertEqual(annotations(model_review("desktop/app.rs", "apps/x.ts")), [])
+        self.assertEqual(annotations(static_review(["**"])), [])
 
     def test_failed_model_requests_are_still_reported(self):
         [line] = annotations({"models": {"main": {"failed_requests": 1, "requests": 2, "errors": ["HTTP 401"]}}})

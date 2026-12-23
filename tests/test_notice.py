@@ -8,7 +8,7 @@ from unittest.mock import patch
 from codemurphy.cli import main
 from codemurphy.github import GitHubError
 from codemurphy.providers import ModelError, Reply
-from codemurphy.render import notice, notice_reasons
+from codemurphy.render import markdown, notice, notice_reasons
 from codemurphy.review import run_review
 from test_github import BASE, HEAD, PREFIX, REPO, FakeGitHub, compare_path, comparison, pull
 
@@ -84,6 +84,14 @@ class NoticeTests(TestCase):
         self.assertEqual((code, reviews), (2, []))
         self.assertIn(f"Só {report['coverage']['reviewed_lines']} de 60 linhas", body)
 
+    def test_a_pr_outside_the_include_rules_names_the_rules(self):
+        code, report, reviews, [(_, _, body)] = self.run_cli(include=["apps/**"])
+        self.assertEqual((code, reviews, report["models"]["m"]["requests"]), (2, [], 0))
+        self.assertIn("Nenhum dos 1 arquivo(s) deste PR entra na revisão", body)
+        self.assertIn("`review.include`", body)
+        self.assertNotIn("batches", body)
+        self.assertIn("leave out every changed file", markdown(report))
+
     def test_model_failure_is_explained_without_provider_text(self):
         code, _, reviews, [(_, _, body)] = self.run_cli(reply=ModelError("provider detail"))
         self.assertEqual((code, reviews), (2, []))
@@ -125,6 +133,12 @@ class NoticeTextTests(TestCase):
         self.assertEqual(notice_reasons({}, fallback="No batches"), ["No batches"])
         report = {"primary": "m", "models": {"m": {"requests": 2, "failed_requests": 0, "rejected": 1}}}
         self.assertEqual(notice_reasons(report, fallback="x"), ["1 model finding(s) had no valid evidence in the diff."])
+
+    def test_path_rules_are_blamed_only_when_they_left_out_every_file(self):
+        report = {"mode": "primary", "coverage": {"files": 2, "excluded_files": 2}}
+        self.assertIn("None of the 2 file(s)", notice_reasons(report, fallback="x")[0])
+        for change in ({"excluded_files": 1}, {"files": 0, "excluded_files": 0}):
+            self.assertEqual(notice_reasons({**report, "coverage": {**report["coverage"], **change}}, fallback="x"), ["x"])
 
     def test_unposted_findings_are_counted(self):
         text = notice(HEAD, ["r"], findings=2)
