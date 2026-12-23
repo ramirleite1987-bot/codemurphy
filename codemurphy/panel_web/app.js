@@ -123,8 +123,8 @@ function options(select, values, current, labels = {}) {
   select.replaceChildren(...values.map((v) => el("option", { value: v, selected: v === current }, labels[v] ?? v)));
 }
 
-function field(label, input) {
-  return el("label", {}, label, input);
+function field(label, input, title) {
+  return el("label", { title }, el("span", {}, label), input);
 }
 
 // Providers whose current models the panel can list. The text field stays as the fallback and holds the value.
@@ -188,6 +188,7 @@ async function attachCatalog(input, provider, key = "") {
       ...Object.fromEntries(other.map((id) => [id, `${id} (fora da lista atual)`])), "*": "Digitar outro ID…" });
   input.hidden = true;
   hint.textContent = `${models.length} modelos disponíveis agora`;
+  hint.classList.add("ready");
   hint.before(pick);
 }
 
@@ -236,17 +237,18 @@ function modelCard(model, index) {
     } })),
     field("Provedor", provider),
     nameField,
-    field("Variável da chave", keyEnv),
+    field("Chave", keyEnv, "Secret do repositório com a chave do provedor"),
     field("Raciocínio", effort),
-    field("Máx. tokens de saída", num("max_output_tokens", { min: 256, max: 128000, step: 256 })),
-    field("US$/M entrada", num("input_usd_per_million", { min: 0, step: "0.01" })),
-    field("US$/M saída", num("output_usd_per_million", { min: 0, step: "0.01" })),
-    el("button", { type: "button", disabled: models.length <= 1, onclick: () => {
+    field("Máx. tokens", num("max_output_tokens", { min: 256, max: 128000, step: 256 }), "Máximo de tokens de saída por chamada"),
+    field("US$ entrada", num("input_usd_per_million", { min: 0, step: "0.01" }), "US$ por milhão de tokens de entrada (opcional)"),
+    field("US$ saída", num("output_usd_per_million", { min: 0, step: "0.01" }), "US$ por milhão de tokens de saída (opcional)"),
+    el("button", { type: "button", class: "remove", title: "Remover modelo", "aria-label": `Remover modelo ${model.id || ""}`,
+      disabled: models.length <= 1, onclick: () => {
       models.splice(index, 1);
       if (!models.some((m) => m.id === state.config.primary)) state.config.primary = models[0]?.id;
       if (state.config.review && !models.some((m) => m.id === state.config.review.verify_with)) delete state.config.review.verify_with;
       sync();
-    } }, "Remover"));
+    } }, "✕"));
 }
 
 const RUNNER_LABELS = { "": "padrão do workflow", github: "GitHub (ubuntu-latest)",
