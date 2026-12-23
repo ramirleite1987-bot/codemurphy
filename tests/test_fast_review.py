@@ -195,7 +195,9 @@ class CliGateTests(TestCase):
         code, out, _ = self.run_cli(api, {"max_reviews_per_hour": 2}, "--publish")
         self.assertEqual(code, 0)
         self.assertIn("2 review(s) in the last hour", json.loads(out)["skipped"])
-        self.assertTrue(all(body is None for _, body in api.calls))
+        [(path, body)] = [call for call in api.calls if call[1] is not None]
+        self.assertEqual(path, f"/repos/{REPO}/issues/5/comments")
+        self.assertIn("in the last hour", body["body"])
 
     def test_hourly_cap_lets_the_review_through_below_the_limit(self):
         api = self.fixture([review(10, head="d" * 40), review(80, head="e" * 40)])
@@ -211,6 +213,18 @@ class CliGateTests(TestCase):
         self.assertEqual(report["limited"], {"changed_lines": 40, "max_changed_lines": 25})
         self.assertEqual(report["mode"], "static")
         self.assertIn("review.max_changed_lines (25): models were not called", markdown(report))
+
+    def test_excluded_files_do_not_count_towards_the_line_limit(self):
+        api = self.fixture()
+        api.responses[PREFIX]["changed_files"] = 2
+        api.responses[FILES] = [entry("x.py", 5), entry("app.lock", 9000)]
+        config = {"max_changed_lines": 25, "exclude": ["**/*.lock"]}
+        with patch("codemurphy.cli.run_review", side_effect=lambda *a, **k: run_review(
+                *a, provider=lambda *x: Reply('{"findings": []}', 1, 1), **k)):
+            _, out, _ = self.run_cli(api, config, static=False)
+        report = json.loads(out)
+        self.assertNotIn("limited", report)
+        self.assertEqual(report["models"]["m"]["requests"], 1)
 
 
 class RetryTests(TestCase):

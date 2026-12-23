@@ -282,11 +282,17 @@ Para manter a revisão curta e evitar reprocessar o mesmo PR, configure em
   menor valor entre `timeout` e o tempo restante, e nenhuma chamada começa
   com menos de 5 segundos sobrando. `0` (padrão) desliga.
 - `max_changed_lines`: acima desse total de linhas alteradas, o PR recebe só
-  a checagem determinística e o resumo explica por quê.
+  a checagem determinística e o resumo explica por quê. Arquivos fora de
+  `include` ou em `exclude` (lockfiles, snapshots) não entram na conta.
 - `skip_bots`: pula PRs abertos por contas de bot (Dependabot, Renovate).
 - `skip_label`: pula PRs com esse rótulo, por exemplo `skip-codemurphy`.
 - `max_reviews_per_hour`: no máximo essa quantidade de revisões publicadas
   por PR na última hora; as demais execuções terminam sem chamar modelos.
+
+Quando uma execução com publicação termina sem revisão (limite de linhas, diff
+que não coube, falha do modelo ou limite por hora), o CodeMurphy deixa um
+comentário no PR com o motivo e o link da execução. É um só comentário por PR,
+atualizado a cada push e marcado como concluído quando a revisão sai.
 
 Uma chamada que falha com HTTP 429 ou 5xx é repetida uma vez, após 1 segundo,
 se o prazo ainda deixar tempo. Quando o provedor avisa que o modelo não escreveu
