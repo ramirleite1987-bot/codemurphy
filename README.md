@@ -91,6 +91,47 @@ explicitamente ligados devem estar acessíveis. Um arquivo de `context.files`
 com mais de 32 000 bytes fica de fora com um aviso; para usar parte dele,
 aponte um trecho com `context.excerpts`, que aceita arquivos de até 1 MB.
 
+### O revisor explora o repositório
+
+Com `context.explore: true`, o modelo deixa de depender só do diff e dos trechos
+escolhidos: ele pesquisa e lê o repositório no commit revisado antes de responder.
+Funciona em qualquer linguagem e segue o desenho do
+[open-code-review](https://github.com/alibaba/open-code-review).
+
+| Ferramenta | O que faz |
+| --- | --- |
+| `code_search` | Procura texto ou expressão regular, com filtro de caminhos (até 100 linhas) |
+| `file_read` | Lê um arquivo como ele fica depois da mudança (até 500 linhas por chamada) |
+| `file_read_diff` | Mostra o diff de outro arquivo do mesmo PR |
+| `file_find` | Acha arquivos pelo nome |
+
+O lote também recebe a lista dos demais arquivos do PR. O modelo encerra com
+`submit_review`, e a resposta passa pelas validações de sempre. Um achado pode
+citar um arquivo lido, e só as linhas que o modelo de fato recebeu valem como
+citação. O verificador (`review.verify_with`) usa as mesmas ferramentas.
+
+```json
+{"context": {"explore": {"rounds": 12, "max_chars": 120000}}}
+```
+
+- **Limites por lote:** `rounds` (1 a 50) e `max_chars` de resultados (4.000 a
+  1.000.000); `true` usa os valores do exemplo. Com `review.deadline`, cada lote
+  explora até dois terços da sua parte do prazo; sem ele, até duas vezes
+  `review.timeout`. No fim, o modelo tem uma última chamada só para responder.
+- **Custo:** cada rodada é uma chamada e reenvia a conversa. Prefira lotes
+  maiores (`chunk_chars`) do que os usados sem exploração.
+- **O que sai do repositório:** o modelo pode pedir qualquer arquivo versionado,
+  inclusive fora de `review.include`. Ficam de fora arquivos de credenciais e
+  `review.exclude`, e os segredos reconhecidos são mascarados.
+- **Segurança:** as ferramentas só leem objetos do Git. No GitHub, o CodeMurphy
+  baixa o commit para um repositório temporário, sem checkout, e nada do projeto
+  é executado. Basta `contents: read`.
+- **Sem suporte a ferramentas:** se o modelo ou o provedor recusar, o lote é
+  revisado só com o diff e o relatório traz um aviso.
+
+O relatório lista as chamadas em `context_trace[].explored` e o total em
+`models.<id>.exploration`. O padrão é desligado.
+
 ### Contexto automático em Python
 
 Em `context.python_files`, indique os arquivos nos quais o CodeMurphy pode
@@ -144,7 +185,7 @@ Para auditar a entrada, gere um relatório com `--format json --output review.js
 e examine `context_trace`:
 
 ```sh
-jq '.context_trace[] | {batch, diff_paths, references, rules, reviewers, verifier}' review.json
+jq '.context_trace[] | {batch, diff_paths, references, explored, rules, reviewers, verifier}' review.json
 ```
 
 Cada lote lista os arquivos e intervalos selecionados, o commit, os índices

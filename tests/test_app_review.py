@@ -136,7 +136,7 @@ class AppReviewTests(unittest.TestCase):
                     return run_review(*args, provider=provider, **kwargs)
 
                 out = StringIO()
-                with patch.dict("os.environ", {"CODEMURPHY_GITHUB_TOKEN": "fixture", "OPENAI_API_KEY": "fixture", "ANTHROPIC_API_KEY": "fixture"}, clear=True), \
+                with patch.dict("os.environ", {"CODEMURPHY_GITHUB_TOKEN": "fixture", "OPENCODE_API_KEY": "fixture"}, clear=True), \
                      patch("codemurphy.cli.GitHub", return_value=api), \
                      patch("codemurphy.cli.run_review", side_effect=run), redirect_stdout(out):
                     code = main(["github", "--repo", REPO, "--pr", "5", "--use-base-config",

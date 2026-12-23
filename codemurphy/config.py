@@ -139,6 +139,13 @@ class Excerpt:
     applies_to: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Explore:
+    """context.explore: how far the reviewer may look around the repository, for each batch of the diff."""
+    rounds: int = 12
+    max_chars: int = 120_000
+
+
 # Points a confirmed finding takes off the 0-100 approval score, by severity.
 DEFAULT_PENALTIES = (("low", 2), ("medium", 10), ("high", 30), ("critical", 100))
 
@@ -199,6 +206,7 @@ class Config:
     verify_paths: tuple[str, ...] = ()
     github_suggestions: bool = False
     python_files: tuple[str, ...] = ()
+    explore: Explore | None = None
     # Settings for the caller workflow, kept here so the panel can change them by pull request:
     # workflow.review turns the model review on or off; workflow.runner picks where the jobs run.
     workflow_review: bool = True
@@ -213,7 +221,10 @@ class Config:
     def excluded(self, path):
         return (sensitive_path(path) or
                 (bool(self.include) and not any(match_path(path, pattern) for pattern in self.include)) or
-                any(match_path(path, pattern) for pattern in self.exclude))
+                self.explicitly_excluded(path))
+
+    def explicitly_excluded(self, path):
+        return any(match_path(path, pattern) for pattern in self.exclude)
 
     def matched_rules(self, paths):
         matches = []
@@ -335,6 +346,14 @@ def _linked(value):
     return Linked(identifier, commit, paths, repo, string(local, "linked.local", 1024) if local is not None else None)
 
 
+def _explore(value):
+    if type(value) is bool:
+        return Explore() if value else None
+    obj(value, "rounds max_chars", "context.explore")
+    return Explore(integer(value.get("rounds", 12), "context.explore.rounds", 1, 50),
+                   integer(value.get("max_chars", 120_000), "context.explore.max_chars", 4000, 1_000_000))
+
+
 def _approval(value):
     obj(value, "min_score penalties require_addressed human_threads check_threads require_verifier", "review.approval")
     flags = {}
@@ -363,7 +382,7 @@ def load_config(raw=None):
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
                  "max_parallel timeout structured_comments anchored_evidence verify_with verify_paths deadline max_changed_lines "
                  "skip_bots skip_label max_reviews_per_hour github_suggestions approval", "review")
-    context = obj(raw.get("context", {}), "files linked excerpts python_files", "context")
+    context = obj(raw.get("context", {}), "files linked excerpts python_files explore", "context")
     workflow = obj(raw.get("workflow", {}), "review runner publish review_mode", "workflow")
     workflow_publish = workflow.get("publish", False)
     if type(workflow_publish) is not bool:
@@ -458,5 +477,6 @@ def load_config(raw=None):
                   max_changed_lines=bounded("max_changed_lines", 0, 0, 1_000_000), skip_bots=skip_bots,
                   skip_label=skip_label, max_reviews_per_hour=bounded("max_reviews_per_hour", 0, 0, 100),
                   files=files, linked=linked, excerpts=excerpts, python_files=python_files,
+                  explore=_explore(context.get("explore", False)),
                   workflow_review=workflow_review, workflow_runner=workflow_runner,
                   workflow_publish=workflow_publish, workflow_review_mode=workflow_review_mode, approval=approval)

@@ -1,5 +1,6 @@
 """Command-line entry point for local review, GitHub delivery, and evaluation."""
 import argparse
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -18,6 +19,7 @@ from .diff import eligible_changes, from_unified
 from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, Skipped, already_reviewed, changed_since,
                      clear_notice, finding_fingerprint, github_refs, last_reviewed_head, post_notice, publish,
                      review_publisher, reviews_since, scope_to, snapshot)
+from .explore import Repository, github_repository
 from .gitlocal import GitError, blob_at, root_of, snapshot as git_snapshot
 from .history import VERDICTS, calibrate, feedback, metrics, record
 from .redact import redact
@@ -101,7 +103,9 @@ def _local(args):
         config, root, base, remote=GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or _review_token()), files=files)
     report = run_review(config, files, refs, mode=args.mode, static_only=args.static_only,
                         source={"kind": "git", "repo": redact(root.name), "base": base, "head": head,
-                                "staged": args.staged}, warnings=warnings)
+                                "staged": args.staged}, warnings=warnings,
+                        repository=Repository(root, head, files, config, root.name)
+                        if config.explore and not args.static_only else None)
     _emit(report, args)
     return _status(report, args.fail_on, report["models"], report["findings"])
 
@@ -208,9 +212,18 @@ def _github(args):
         api, GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or token), pr, config, files=review_files)
     if args.publish and any(r.private for r in refs):
         raise GitHubError("Private linked context requires report-only mode")
-    report = run_review(config, review_files, refs, mode=args.mode, static_only=static_only, formal=formal, pr_text=pr.text,
-                        source={"kind": "github", "repo": pr.repo, "pr": pr.number,
-                                "base": pr.base, "head": pr.head}, warnings=warnings)
+    with ExitStack() as cleanup:
+        repository = None
+        if config.explore and not static_only:
+            try:
+                repository = cleanup.enter_context(github_repository(pr.repo, pr.head, pr.files, config, token))
+            except (GitError, OSError):
+                warnings = [*warnings, "The repository could not be fetched, so the review saw only the diff and the "
+                                       "configured context"]
+        report = run_review(config, review_files, refs, mode=args.mode, static_only=static_only, formal=formal,
+                            pr_text=pr.text, source={"kind": "github", "repo": pr.repo, "pr": pr.number,
+                                                     "base": pr.base, "head": pr.head},
+                            warnings=warnings, repository=repository)
     report["review_mode"] = args.review_mode
     if scope is not None:
         report["incremental"] = scope

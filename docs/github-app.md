@@ -14,8 +14,7 @@ O autor de uma revisão é a identidade do token que a enviou. No [workflow dest
 | Segredo | Uso |
 | --- | --- |
 | `CODEMURPHY_APP_PRIVATE_KEY` | Conteúdo completo do PEM, incluindo cabeçalhos e quebras de linha |
-| `OPENAI_API_KEY` | Revisor principal do [perfil local](../examples/self-review.json) |
-| `ANTHROPIC_API_KEY` | Segundo revisor para verificar as propostas do principal |
+| `OPENCODE_API_KEY` | Chave do OpenCode Go, usada pelo revisor e pelo verificador do [perfil local](../examples/self-review.json) |
 | `POSTHOG_PROJECT_KEY` | Opcional, habilita o envio das [métricas](telemetry.md) |
 
 O workflow precisa estar em `main`. Ao abrir, reabrir, atualizar ou marcar como pronta uma PR interna para essa branch, ele lê a versão da Action no commit de base. Rascunhos e forks ficam de fora. A [Action oficial de autenticação](https://github.com/actions/create-github-app-token) emite um token temporário limitado ao repositório atual. Um identificador de App divergente ou um token ausente interrompe o job antes da publicação.

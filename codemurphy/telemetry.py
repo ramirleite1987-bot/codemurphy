@@ -148,6 +148,7 @@ def review_events(report, *, command, exit_code, duration_ms, environ=None, now=
             **base, "reviewer": redact(str(label)), "role": role, "mode": report.get("mode"),
             "provider": stats.get("provider"), "model": stats.get("model"),
             "resolved_models": stats.get("resolved_models") or [],
+            "tool_calls": sum(((stats.get("exploration") or {}).get("tool_calls") or {}).values()),
             "requests": stats.get("requests"), "failed_requests": stats.get("failed_requests"),
             "findings": stats.get("findings"), "rejected": stats.get("rejected"), "filtered": stats.get("filtered"),
             "input_tokens": stats.get("input_tokens"), "output_tokens": stats.get("output_tokens"),
