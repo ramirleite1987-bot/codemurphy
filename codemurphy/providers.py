@@ -35,8 +35,9 @@ def _charge(value):
     return float(value) if type(value) in (int, float) and 0 <= value <= 1_000_000_000 else None
 
 
-def call(model, system, data, timeout, *, schema=None):
-    key = os.environ.get(model.api_key_env) if model.api_key_env else None
+def call(model, system, data, timeout, *, schema=None, key=None):
+    """One request. `key` replaces the credential of the environment (the panel holds its own)."""
+    key = key or (os.environ.get(model.api_key_env) if model.api_key_env else None)
     if model.api_key_env and not key:
         raise ModelError(f"Missing environment variable {model.api_key_env}")
     headers = {"Content-Type": "application/json", "Accept": "application/json"}

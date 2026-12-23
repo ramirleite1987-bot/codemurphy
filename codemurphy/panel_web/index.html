@@ -5,38 +5,103 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CodeMurphy · Painel</title>
   <link rel="stylesheet" href="/app.css">
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <script src="/assistants.js" defer></script>
+  <script src="/activity.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header>
-    <h1>CodeMurphy <span>painel</span></h1>
-    <nav>
-      <button type="button" data-tab="metrics" class="active">Métricas</button>
+  <aside class="side">
+    <div class="brand"><img src="/logo.svg" alt="" width="32" height="32"><div><b>CodeMurphy</b><small id="version"></small></div></div>
+    <nav aria-label="Seções">
+      <button type="button" data-tab="overview" class="active">Visão geral</button>
+      <button type="button" data-tab="runs">Execuções</button>
+      <button type="button" data-tab="errors">Erros <span id="errors-badge" class="count" hidden></span></button>
+      <button type="button" data-tab="evaluate">Avaliar</button>
       <button type="button" data-tab="models">Modelos</button>
       <button type="button" data-tab="install">Instalar</button>
-      <a id="dashboard-link" hidden target="_blank" rel="noopener noreferrer">Dashboard no PostHog ↗</a>
     </nav>
-  </header>
+    <a id="dashboard-link" hidden target="_blank" rel="noopener noreferrer">Dashboard no PostHog ↗</a>
+  </aside>
   <main>
-    <section id="tab-metrics">
-      <div class="toolbar">
-        <label>Período
-          <select id="m-days"><option value="7">7 dias</option><option value="30" selected>30 dias</option><option value="90">90 dias</option></select>
-        </label>
-        <label>Repositório <select id="m-repo"><option value="">Todos</option></select></label>
-        <button type="button" id="m-refresh">Atualizar</button>
-      </div>
-      <p id="m-status" class="status"></p>
-      <div id="kpis" class="kpis"></div>
-      <h2>Por dia</h2>
+    <div class="toolbar" id="filters">
+      <label>Período
+        <select id="m-days"><option value="7">7 dias</option><option value="30" selected>30 dias</option><option value="90">90 dias</option></select>
+      </label>
+      <label>Repositório <select id="m-repo"><option value="">Todos</option></select></label>
+      <button type="button" id="m-refresh">Atualizar</button>
+      <p id="a-status" class="status" role="status"></p>
+    </div>
+
+    <section id="tab-overview">
+      <h1>Visão geral</h1>
+      <div id="health"></div>
+      <h2>Execuções por dia</h2>
       <div id="daily-chart" class="chart"></div>
-      <h2>Por modelo</h2>
+      <h2>Precisa de atenção</h2>
+      <div id="attention"></div>
+      <h2>Revisões, custo e modelos</h2>
+      <p id="m-status" class="status"></p>
+      <div id="kpis"></div>
       <div id="models-table"></div>
-      <h2>Últimas execuções</h2>
-      <div id="recent-table"></div>
+    </section>
+
+    <section id="tab-runs" hidden>
+      <h1>Execuções</h1>
+      <div class="toolbar">
+        <div class="chips" id="run-states" role="group" aria-label="Filtrar por resultado"></div>
+        <label class="grow">Buscar <input id="run-search" type="search" placeholder="PR, título, branch ou modelo" autocomplete="off"></label>
+      </div>
+      <div id="run-notes"></div>
+      <div id="runs-table"></div>
+    </section>
+
+    <section id="tab-errors" hidden>
+      <div class="title"><h1>Erros</h1><button type="button" data-tools>Minhas ferramentas</button></div>
+      <p class="hint">Falhas das execuções do CodeMurphy, agrupadas por repositório e causa. Cada uma traz um prompt pronto para
+        abrir na sua ferramenta de código; você revisa antes de enviar.</p>
+      <p id="errors-status" class="status"></p>
+      <div id="errors-list"></div>
+    </section>
+
+    <section id="tab-evaluate" hidden>
+      <h1>Avaliar respostas</h1>
+      <p class="hint">Uma IA à sua escolha confere cada achado que o CodeMurphy publicou em um PR: se está certo, se é útil, se a
+        severidade faz sentido e o que faltou. O diff do PR é enviado ao provedor escolhido.</p>
+      <div class="card form">
+        <div class="chips" role="group" aria-label="O que avaliar">
+          <button type="button" data-source="pr" class="active">Revisão de um PR</button>
+          <button type="button" data-source="text">Texto colado</button>
+        </div>
+        <div class="grid" id="e-pr-fields">
+          <label>Repositório <select id="e-repo"></select></label>
+          <label>PR <input id="e-pr" type="number" min="1" step="1" list="e-prs" placeholder="número"><datalist id="e-prs"></datalist></label>
+        </div>
+        <p id="e-run" class="hint" hidden></p>
+        <div id="e-text-fields" hidden>
+          <label>Resposta do revisor <textarea id="e-text" rows="7" maxlength="40000"></textarea></label>
+          <label>Diff ou código relacionado (opcional) <textarea id="e-diff" rows="6" maxlength="60000" spellcheck="false"></textarea></label>
+        </div>
+        <div class="grid">
+          <label>IA avaliadora <select id="e-judge"></select></label>
+          <label class="custom" hidden>Provedor <select id="e-provider"></select></label>
+          <label class="custom" hidden>Modelo <input id="e-model" type="text" maxlength="180" autocomplete="off"></label>
+          <label id="e-key-field" hidden><span id="e-key-label"></span>
+            <input id="e-key" type="password" maxlength="4000" autocomplete="off" placeholder="usada só nesta avaliação"></label>
+        </div>
+        <label>O que observar (opcional) <input id="e-focus" type="text" maxlength="500" placeholder="ex.: falsos positivos em segurança"></label>
+        <div class="actions"><button type="button" id="e-run-button" class="primary">Avaliar</button></div>
+        <p id="e-status" class="status" role="status"></p>
+        <details id="e-local"><summary>Sem chave de API? Avalie na sua ferramenta</summary><div id="e-tools"></div></details>
+      </div>
+      <div id="e-result"></div>
+      <h2>Avaliações anteriores</h2>
+      <p class="hint">Ficam só neste navegador.</p>
+      <div id="e-history"></div>
     </section>
 
     <section id="tab-models" hidden>
+      <h1>Modelos</h1>
       <div class="toolbar">
         <label>Repositório <select id="c-repo"></select></label>
         <button type="button" id="c-reload">Recarregar</button>
@@ -111,6 +176,7 @@
     </section>
 
     <section id="tab-install" hidden>
+      <h1>Instalar</h1>
       <p class="hint">Instala o CodeMurphy em um repositório com um único PR: o workflow (Action fixada por SHA) e o
         <code>.codemurphy.json</code>. Os secrets que você informar são criptografados no servidor e gravados direto no
         GitHub; o painel não guarda nem mostra os valores.</p>
@@ -171,7 +237,7 @@
         <div id="w-app"></div>
         <label class="check"><input id="w-copy-app" type="checkbox" checked> Gravar o segredo e a variável do App neste repositório</label>
         <h2>Métricas (PostHog)</h2>
-        <p class="hint">Opt-in: envia só tempos, tokens, custo e contagens, nunca código. Alimenta a aba Métricas.</p>
+        <p class="hint">Opt-in: envia só tempos, tokens, custo e contagens, nunca código. Alimenta a Visão geral.</p>
         <label class="check"><input id="w-telemetry" type="checkbox"> Enviar métricas ao PostHog</label>
         <div class="grid" id="w-telemetry-fields" hidden>
           <label>Host de ingestão <input id="w-posthog-host" type="url" maxlength="200"></label>
@@ -200,5 +266,16 @@
       <p id="w-status" class="status"></p>
     </section>
   </main>
+
+  <dialog id="run-dialog" class="drawer" aria-labelledby="run-title"><div id="run-detail"></div></dialog>
+  <dialog id="tools-dialog" aria-labelledby="tools-title">
+    <h2 id="tools-title">Minhas ferramentas</h2>
+    <p class="hint">Marque o que você tem neste computador. A página não consegue detectar programas instalados; a escolha fica
+      salva neste navegador.</p>
+    <div id="tools-list"></div>
+    <label>Pasta dos seus projetos (opcional) <input id="tools-folder" type="text" maxlength="500" placeholder="/Users/voce/Workspace" spellcheck="false"></label>
+    <p class="hint">Com ela, os comandos entram em <code>pasta/repositório</code> antes de abrir a ferramenta.</p>
+    <div class="actions"><button type="button" id="tools-save" class="primary">Salvar</button></div>
+  </dialog>
 </body>
 </html>
