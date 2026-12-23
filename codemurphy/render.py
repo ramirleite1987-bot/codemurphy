@@ -129,6 +129,61 @@ def verdict_summary(report, findings, posted):
     return "\n".join(lines) + "\n"
 
 
+def _portuguese(language):
+    return language.casefold().startswith(("pt", "portugu"))
+
+
+def notice_reasons(report, language="English", *, fallback=None):
+    """Why a run ended without a review, from the facts in its report. `fallback` is the publisher's own reason."""
+    pt = _portuguese(language)
+    if limited := report.get("limited"):
+        lines, limit = limited["changed_lines"], limited["max_changed_lines"]
+        return [f"O PR muda {lines} linhas nos arquivos revisáveis, acima do limite de {limit} "
+                "(`review.max_changed_lines`). O modelo não foi chamado." if pt else
+                f"The PR changes {lines} lines in reviewable files, above the limit of {limit} "
+                "(`review.max_changed_lines`). The model was not called."]
+    reasons = []
+    cov = report.get("coverage") or {}
+    done, total = cov.get("reviewed_lines", 0), cov.get("eligible_lines", 0)
+    if done < total:
+        reasons.append(f"Só {done} de {total} linhas alteradas couberam na revisão." if pt else
+                       f"Only {done} of {total} changed lines fit in the review.")
+    if count := cov.get("unreviewable_files"):
+        reasons.append(f"{count} arquivo(s) sem diff de texto disponível no GitHub." if pt else
+                       f"{count} file(s) have no text diff available from GitHub.")
+    models = (report.get("models") or {}).values()
+    failed, requests = (sum(m.get(key) or 0 for m in models) for key in ("failed_requests", "requests"))
+    if failed:
+        reasons.append(f"{failed} de {requests} chamadas ao modelo falharam." if pt else
+                       f"{failed} of {requests} model requests failed.")
+    if rejected := ((report.get("models") or {}).get(report.get("primary")) or {}).get("rejected"):
+        reasons.append(f"{rejected} achado(s) do modelo vieram sem evidência válida no diff." if pt else
+                       f"{rejected} model finding(s) had no valid evidence in the diff.")
+    if not reasons and fallback:
+        reasons.append(plain(fallback))
+    return reasons
+
+
+def notice(head, reasons, *, language="English", run_url=None, findings=0):
+    """PR comment for a commit that got no review, so silence is never read as approval."""
+    pt = _portuguese(language)
+    lines = ["### CodeMurphy · " + ("Revisão não concluída" if pt else "Review not completed"), "",
+             f"O commit {head[:12]} não recebeu veredito. Isto não é uma aprovação." if pt else
+             f"Commit {head[:12]} got no verdict. This is not an approval.", "", *(f"- {reason}" for reason in reasons)]
+    if findings:
+        lines += ["", f"{findings} achado(s) desta execução não foram publicados." if pt else
+                  f"{findings} finding(s) from this run were not posted."]
+    if run_url:
+        lines += ["", f"[{'Ver a execução' if pt else 'See the run'}]({run_url})"]
+    return "\n".join(lines) + "\n"
+
+
+def notice_done(head, *, language="English"):
+    pt = _portuguese(language)
+    return ("### CodeMurphy\n\n" + (f"Revisão concluída no commit {head[:12]}." if pt else
+                                     f"Review completed at commit {head[:12]}.") + "\n")
+
+
 def markdown(report, *, summary=False, issues=None):
     lines = ["## CodeMurphy"]
     if report.get("skipped"):

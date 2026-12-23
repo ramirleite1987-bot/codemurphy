@@ -12,17 +12,18 @@ import time
 from . import __version__
 from . import approval as approval_gate
 from .benchmark import BenchmarkError, evaluate, load_suite, read_json
-from .config import BASE_CONFIG_KEY_ENVS, ConfigError, SEVERITIES, SHA, load_config
+from .config import BASE_CONFIG_KEY_ENVS, ConfigError, SEVERITIES, SHA, load_config, repo_name
 from .context import local_refs
 from .dependencies import DependencyError, add_command as add_dependency_command
-from .diff import from_unified
+from .diff import eligible_changes, from_unified
 from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, Skipped, already_reviewed, changed_since,
-                     finding_fingerprint, github_refs, last_reviewed_head, publish, review_publisher, reviews_since, scope_to, snapshot)
+                     clear_notice, finding_fingerprint, github_refs, last_reviewed_head, post_notice, publish,
+                     review_publisher, reviews_since, scope_to, snapshot)
 from .explore import Repository, github_repository
 from .gitlocal import GitError, blob_at, root_of, snapshot as git_snapshot
 from .history import VERDICTS, calibrate, feedback, metrics, record
 from .redact import redact
-from .render import markdown, plain
+from .render import markdown, notice_reasons, plain
 from .review import publication_findings, run_review
 from . import telemetry
 from .posthog_dashboard import add_command as add_posthog_command
@@ -194,13 +195,16 @@ def _github(args):
     if config.max_reviews_per_hour and args.publish and publisher:
         since = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         if reviews_since(api, pr, publisher, since) >= config.max_reviews_per_hour:
-            return skip(f"This PR already had {config.max_reviews_per_hour} review(s) in the last hour")
+            reason = f"This PR already had {config.max_reviews_per_hour} review(s) in the last hour"
+            _notify(api, pr, [reason], config, publisher)
+            return skip(reason)
     static_only = args.static_only
     limited = None
-    if config.max_changed_lines and pr.changed_lines > config.max_changed_lines and not static_only:
+    changed_lines = eligible_changes(pr.files, config)
+    if config.max_changed_lines and changed_lines > config.max_changed_lines and not static_only:
         # A very large PR gets the fast deterministic check; the models would mostly hit their budgets.
         static_only = True
-        limited = {"changed_lines": pr.changed_lines, "max_changed_lines": config.max_changed_lines}
+        limited = {"changed_lines": changed_lines, "max_changed_lines": config.max_changed_lines}
     if args.publish and not static_only and config.verify_with and args.publish_scope != "primary":
         raise ConfigError("Verified publication requires --publish-scope primary; compare mode still reports shadow models")
     refs, warnings = ((), ()) if static_only else github_refs(
@@ -233,8 +237,10 @@ def _github(args):
     findings = publication_findings(report, args.publish_scope) if args.publish else report["findings"]
     code = _status(report, args.fail_on, ids, findings)
     if args.publish:
+        withheld = None
         if not formal and code == 2:
             report["publication"] = "withheld because review coverage was incomplete"
+            withheld = "The review was incomplete"
         elif args.only_findings and (not findings or not config.max_comments):
             report["publication"] = "skipped because there are no publishable findings"
         else:
@@ -245,12 +251,43 @@ def _github(args):
             except PublicationWithheld as exc:
                 code = 2
                 report["publication"] = f"withheld: {exc}"
+                withheld = str(exc)
             except GitHubError as exc:
                 code = 2
                 report["publication"] = "failed"
                 report["warnings"].append(str(exc))
+        if withheld and not (pr.target is not None and pr.target.draft):
+            warning = _notify(api, pr, notice_reasons(report, config.language, fallback=withheld), config, publisher,
+                              findings=len(findings))
+        elif report["publication"].startswith(("posted", "already-posted")):
+            warning = _notify(api, pr, None, config, publisher)
+        else:
+            warning = None
+        if warning:
+            report["warnings"].append(warning)
     _emit(report, args)
     return code
+
+
+def _run_url():
+    server, repo, run = (os.getenv(key, "") for key in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
+    if server == "https://github.com" and repo_name(repo) and run.isascii() and run.isdigit():
+        return f"{server}/{repo}/actions/runs/{run}"
+    return None
+
+
+def _notify(api, pr, reasons, config, publisher, *, findings=0):
+    """Tell the PR that a commit got no review, or with `reasons` None that it now has one. Never changes the result."""
+    try:
+        if reasons is None:
+            clear_notice(api, pr, publisher=publisher, language=config.language)
+        else:
+            post_notice(api, pr, reasons, publisher=publisher, language=config.language, run_url=_run_url(),
+                        findings=findings)
+    except (GitHubError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        detail = str(exc) if isinstance(exc, GitHubError) else "unexpected GitHub response"
+        return f"The notice on the PR could not be updated: {detail}"
+    return None
 
 
 def _score(api, pr, report, config, args, publisher, static_only):

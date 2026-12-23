@@ -8,13 +8,14 @@ from .config import SHA, repo_name, safe_path, sensitive_path
 from .context import MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, project_excerpts, python_refs, reference
 from .diff import parse_patch
 from .http import RequestError, json_request
-from .render import comment, markdown, safe_replacement, verdict_summary
+from .render import comment, markdown, notice, notice_done, safe_replacement, verdict_summary
 from .review import publication_findings, unresolved_serious
 
 REVIEW_MODES = ("comment", "approve-reject")
 _REVIEW_STATES = {"COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}
 _MARKER = re.compile(r"<!-- codemurphy:[a-f0-9]{40}:([a-f0-9]{40}) -->")
 _FINGERPRINT = re.compile(r"<!-- codemurphy-finding:([a-f0-9]{24}) -->")
+_NOTICE = "<!-- codemurphy-notice -->"
 _COMPARE_FILE_LIMIT = 300
 
 
@@ -576,3 +577,45 @@ def publish(api, pull, report, config, *, publisher=None, scope="primary", revie
             raise GitHubError(f"GitHub declined {event} (HTTP {exc.status}). {hint}", exc.status) from None
         raise
     return "posted" + disposition
+
+
+def _find_notice(api, pull, publisher):
+    """The publisher's own "not reviewed" comment on the PR conversation, or None."""
+    for page in range(1, 11):
+        comments = api.request(f"/repos/{pull.repo}/issues/{pull.number}/comments?per_page=100&page={page}")
+        if not isinstance(comments, list):
+            raise GitHubError("Invalid GitHub comment list")
+        for item in comments:
+            if ((item.get("user") or {}).get("login", "").casefold() == publisher.casefold()
+                    and _NOTICE in (item.get("body") or "").splitlines()):
+                return item
+        if len(comments) < 100:
+            return None
+    raise GitHubError("Too many comments to find the earlier notice")
+
+
+def _edit_notice(api, pull, item, body):
+    if item.get("body") != body:
+        api.request(f"/repos/{pull.repo}/issues/comments/{item['id']}", {"body": body}, method="PATCH")
+
+
+def post_notice(api, pull, reasons, *, publisher=None, language="English", run_url=None, findings=0):
+    """Say on the PR that this head got no review. One comment per PR, edited on later pushes."""
+    _verify(api, pull)
+    publisher = review_publisher(api, publisher)
+    if last_reviewed_head(api, pull, publisher) == pull.head:
+        # A repeated run on a commit that already has its review: that one stands.
+        return
+    body = notice(pull.head, reasons, language=language, run_url=run_url, findings=findings) + "\n" + _NOTICE
+    existing = _find_notice(api, pull, publisher)
+    if existing is None:
+        api.request(f"/repos/{pull.repo}/issues/{pull.number}/comments", {"body": body})
+    else:
+        _edit_notice(api, pull, existing, body)
+
+
+def clear_notice(api, pull, *, publisher=None, language="English"):
+    """After a published review, an earlier "not reviewed" comment must not look current."""
+    existing = _find_notice(api, pull, review_publisher(api, publisher))
+    if existing is not None:
+        _edit_notice(api, pull, existing, notice_done(pull.head, language=language) + "\n" + _NOTICE)

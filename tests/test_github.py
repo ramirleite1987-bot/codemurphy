@@ -44,10 +44,13 @@ class FakeGitHub(GitHub):
         self.responses = responses
         self.calls = []
 
-    def request(self, path, body=None):
+    def request(self, path, body=None, *, method=None):
         self.calls.append((path, body))
         if body is not None:
             return {"id": 100}
+        if "/issues/" in path:
+            # The PR conversation, read for the "not reviewed" notice: empty unless a test fills it.
+            return self.responses.get(path, [])
         value = self.responses[path]
         return value.pop(0) if isinstance(value, list) and value and isinstance(value[0], list) else value
 
@@ -181,7 +184,7 @@ class FormalReviewTests(TestCase):
                            "/user": {"login": "review-bot"}})
 
     def writes(self, api):
-        return [body for _, body in api.calls if body is not None]
+        return [body for path, body in api.calls if body is not None and "/issues/" not in path]
 
     def test_formal_snapshot_uses_the_exact_merge_base_diff(self):
         merge = "c" * 40
