@@ -388,6 +388,7 @@ function renderJudge() {
   $("e-key-field").hidden = activity.judges.keys.includes(env);
   $("e-key-label").textContent = `Chave ${env}`;
   $("e-key").value = "";
+  if (custom) attachCatalog($("e-model"), provider);
 }
 
 function renderPulls() {

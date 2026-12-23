@@ -7,7 +7,7 @@ acham problemas reais nos seus PRs, quanto custam e quanto demoram.
 - Revisa segurança, correção, escalabilidade, clareza, testes e casos de borda.
   Cada achado precisa citar uma linha alterada do diff, inclusive remoções.
 - Combina uma checagem determinística de credenciais com modelos de OpenAI,
-  Anthropic, OpenRouter e endpoints compatíveis com Chat Completions, como Gemini e Ollama.
+  Anthropic, OpenRouter, OpenCode Go e endpoints compatíveis com Chat Completions, como Gemini e Ollama.
 - Lê contexto de arquivos escolhidos, do próprio projeto ou de outros
   repositórios, fixados em commits. Aplica regras diferentes por caminho.
 - Publica comentários inline no GitHub ou roda em modo silencioso para
@@ -253,6 +253,16 @@ resposta. Por isso o exemplo usa lotes pequenos (`chunk_chars: 3000`),
 `max_output_tokens: 64000` (o teto é 128000) e `timeout: 300`. Com tetos menores,
 a Cline devolve HTTP 500 com "empty response content". Cada lote leva de 1 a 3
 minutos.
+
+Para usar a assinatura [OpenCode Go](https://opencode.ai/docs/go/), use
+`"provider": "opencode-go"` com o ID do modelo (por exemplo `glm-5.3`) e passe a
+chave pelo input `opencode-api-key`, exposto como `OPENCODE_API_KEY`. No painel,
+basta colar a chave e escolher o modelo na lista, que traz os disponíveis no
+momento. O CodeMurphy chama `https://opencode.ai/inference/go/openai/v1` e envia o
+cabeçalho `x-opencode-session`, que o Go exige. A retenção de dados varia por modelo
+e o painel mostra a de cada um; o consumo segue os limites da assinatura (5 horas,
+semana e mês). A OpenCode descreve o Go como feito para agentes de código e monitora
+o tráfego. Requer a versão 0.12.0. Veja [o perfil de exemplo](examples/opencode-go.json).
 
 Para usar OpenRouter, veja [o perfil de exemplo](examples/openrouter.json)
 e [o guia de hospedagem e credenciais](docs/hosting.md). O workflow piloto

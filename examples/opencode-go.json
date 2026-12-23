@@ -1,0 +1,14 @@
+{
+  "primary": "opencode-go",
+  "models": [
+    {
+      "id": "opencode-go",
+      "provider": "opencode-go",
+      "model": "glm-5.3",
+      "max_output_tokens": 32000
+    }
+  ],
+  "review": {
+    "timeout": 300
+  }
+}

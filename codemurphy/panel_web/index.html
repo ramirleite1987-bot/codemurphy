@@ -115,7 +115,6 @@
           <label class="check"><input id="wf-review" type="checkbox"> Revisão com modelo ligada</label>
           <label>Onde os jobs rodam <select id="wf-runner"></select></label>
         </div>
-        <div id="secrets"></div>
         <h2>Publicação e identidade</h2>
         <p class="hint">Em observação nada é postado na PR; o resumo da execução mostra o que o CodeMurphy faria.</p>
         <div class="grid">
@@ -148,9 +147,12 @@
           <p id="ap-preview" class="hint"></p>
         </div>
         <h2>Modelos</h2>
-        <p class="hint">As chaves continuam nos secrets do GitHub (o painel nunca vê o valor). Aqui você escolhe só qual variável cada modelo usa.</p>
+        <p class="hint">Escolha o provedor e o modelo. No OpenCode Go a lista traz os modelos disponíveis agora.</p>
         <div id="models"></div>
         <button type="button" id="add-model">+ Adicionar modelo</button>
+        <h2>Chaves</h2>
+        <p class="hint">Cada chave vai cifrada para os secrets do GitHub deste repositório na hora em que você grava, sem PR. O painel não guarda cópia.</p>
+        <div id="secrets"></div>
         <div class="grid">
           <label>Modelo principal <select id="primary"></select></label>
           <label>Verificador (segunda opinião) <select id="verify"></select></label>

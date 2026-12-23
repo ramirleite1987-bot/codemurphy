@@ -23,7 +23,7 @@ import re
 import sys
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import __version__, evaluator, installer, runs
+from . import __version__, catalog, evaluator, installer, runs
 from .config import BASE_CONFIG_KEY_ENVS, REPO, RUNNERS, ConfigError, load_config, repo_name, safe_path
 from .http import RequestError, json_request
 from .panel_api import GitHubClient, PanelError
@@ -201,12 +201,44 @@ def app_identity(github, repo):
     return status
 
 
-def propose_change(github, repo, path, config, summary="", now=None):
+def _new_providers(old, new):
+    """Providers the proposed config uses that need a newer Action and that the current one does not use."""
+    def used(config):
+        models = config.get("models") if isinstance(config, dict) else None
+        return {m.get("provider") for m in models or [] if isinstance(m, dict) and isinstance(m.get("provider"), str)}
+    return sorted((used(new) - used(old)) & set(installer.PROVIDER_SINCE))
+
+
+def workflow_change(github, repo, branch, providers, release):
+    """(new text, sha, warning) of the caller workflow so that it can use `providers`."""
+    path = installer.WORKFLOW_PATH
+    try:
+        doc = github.call(f"{_contents_path(repo, path)}?ref={quote(branch)}")
+    except PanelError as exc:
+        if exc.status != HTTPStatus.NOT_FOUND:
+            raise
+        return None, None, (f"Não achei {path}: o workflow que chama o CodeMurphy precisa passar "
+                            + ", ".join(installer.PROVIDERS[p][1] for p in providers)
+                            + " e fixar uma versão que conheça o provedor.")
+    text = base64.b64decode(doc.get("content") or "").decode("utf-8")
+    try:
+        updated = installer.upgrade_workflow(text, providers, release())
+    except installer.InstallError as exc:
+        raise PanelError(str(exc), exc.status) from None
+    return (updated if updated != text else None), doc.get("sha"), None
+
+
+def propose_change(github, repo, path, config, summary="", now=None, release=None):
+    """Opens the pull request with the new config. When it brings a provider the installed Action may not know, the
+    same pull request updates the caller workflow; `release` returns the CodeMurphy release to pin."""
     content = validate_config(config)
     current = read_repo(github, repo, path)
     if current["config"] == config:
         raise PanelError("Nothing changed")
     base = current["branch"]
+    providers = _new_providers(current["config"], config)
+    workflow, workflow_sha, warning = (workflow_change(github, repo, base, providers, release)
+                                       if providers and release else (None, None, None))
     head = github.call(f"/repos/{repo}/git/ref/heads/{quote(base)}")["object"]["sha"]
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d-%H%M%S")
     branch = f"{BRANCH_PREFIX}{stamp}"
@@ -217,12 +249,20 @@ def propose_change(github, repo, path, config, summary="", now=None):
             "content": base64.b64encode(content.encode("utf-8")).decode("ascii")}
     if current["sha"]:
         body["sha"] = current["sha"]
+    if workflow:
+        github.call(_contents_path(repo, installer.WORKFLOW_PATH), "PUT", {
+            "message": "ci(codemurphy): pass the key of " + ", ".join(providers), "branch": branch, "sha": workflow_sha,
+            "content": base64.b64encode(workflow.encode("utf-8")).decode("ascii")})
     github.call(_contents_path(repo, path), "PUT", body)
     pull = github.call(f"/repos/{repo}/pulls", "POST", {
         "title": title, "head": branch, "base": base,
         "body": "Change proposed from the CodeMurphy panel. The Action reads the configuration from the base "
-                f"branch, so it takes effect once this pull request is merged.\n\nFile: `{path}`"})
-    return {"number": pull["number"], "url": pull["html_url"], "branch": branch}
+                f"branch, so it takes effect once this pull request is merged.\n\nFile: `{path}`"
+                + (f"\n\n`{installer.WORKFLOW_PATH}` changes too: the review step now receives the key of "
+                   f"{', '.join(providers)}, on a CodeMurphy release that knows it." if workflow else "")
+                + (f"\n\n**Atenção:** {warning}" if warning else "")})
+    result = {"number": pull["number"], "url": pull["html_url"], "branch": branch}
+    return {**result, "workflow": bool(workflow), "warning": warning} if providers else result
 
 
 # --- Metrics ------------------------------------------------------------------------------------
@@ -293,7 +333,7 @@ def read_metrics(posthog, token, days, repo=None, request=None, queries=None):
 
 class Panel:
     def __init__(self, settings, github=None, posthog_token=None, metrics_request=None, install_secrets=None,
-                 judge_keys=None, judge=None):
+                 judge_keys=None, judge=None, catalog_request=None):
         self.settings = settings
         self.github = github or GitHubClient(_secret("github-token", "CODEMURPHY_PANEL_GITHUB_TOKEN"))
         self.posthog_token = posthog_token if posthog_token is not None else _secret(
@@ -310,6 +350,7 @@ class Panel:
         self.evaluator = evaluator.Evaluator(self.github, {k: v for k, v in judge_keys.items() if v}, provider=judge,
                                              bot=self.app_slug + "[bot]")
         self.inspect = runs.Inspector(self.github)
+        self.catalog_request = catalog_request
 
     @property
     def install_settings(self):
@@ -355,6 +396,7 @@ class Panel:
         validate_config(installer.build_config(opts))
         release = self.install_release()
         try:
+            installer.require_release(release, [m["provider"] for m in (opts["primary"], opts["verifier"]) if m])
             if path == "/api/install/preview":
                 meta = self.github.call(f"/repos/{opts['repo']}")
                 branch = meta["default_branch"]
@@ -366,6 +408,35 @@ class Panel:
                                      panel_secrets=self.install_secrets)
         except installer.InstallError as exc:
             raise PanelError(str(exc), exc.status) from None
+
+    def models(self, body):
+        """The live model list of a provider. A typed key narrows it to what that key can use and is not kept."""
+        provider = body.get("provider")
+        if not isinstance(provider, str):
+            raise PanelError("Escolha um provedor")
+        return {"models": catalog.list_models(provider, _typed_key(body.get("key")), self.catalog_request)}
+
+    def store_key(self, body):
+        """Stores one provider key in the Actions secrets of a repository, sealed; the panel keeps no copy."""
+        repo, name, key = self.repo(body.get("repo")), body.get("name"), _typed_key(body.get("value"))
+        providers = {env: provider for provider, (env, _) in installer.PROVIDERS.items()}
+        if not isinstance(name, str) or name not in providers:
+            raise PanelError("O painel não grava esse segredo")
+        if not key:
+            raise PanelError("Cole a chave")
+        warning = None
+        if providers[name] in catalog.URLS:
+            try:
+                catalog.list_models(providers[name], key, self.catalog_request)
+            except PanelError as exc:
+                if exc.status == HTTPStatus.UNAUTHORIZED:
+                    raise
+                # A valid key may be unable to read the list (service accounts), and the provider may be down.
+                warning = f"não consegui conferir a chave: {exc}"
+        [step] = installer.store_secrets(self.github, repo, {name: key})
+        if not step["ok"]:
+            raise PanelError(f"O GitHub não gravou o segredo: {step['error']}", HTTPStatus.BAD_GATEWAY)
+        return {"name": name, "warning": warning}
 
     def allowed_host(self, header):
         if not header:
@@ -458,6 +529,9 @@ class Panel:
             data["secrets"] = secret_status(self.github, repo, data["config"])
             data["identity"] = app_identity(self.github, repo)
             return data
+        if path == "/api/secret":
+            repo, name = self.repo((query.get("repo") or [""])[0]), (query.get("name") or [""])[0]
+            return {"secrets": secret_status(self.github, repo, {"models": [{"api_key_env": name}]})}
         if path in ("/api/runs", "/api/errors"):
             return self.activity(path, query)
         if path == "/api/run":
@@ -476,7 +550,11 @@ class Panel:
         if path == "/api/propose":
             repo = self.repo(body.get("repo"))
             return propose_change(self.github, repo, self.config_path(repo),
-                                  body.get("config"), body.get("summary", ""))
+                                  body.get("config"), body.get("summary", ""), release=self.install_release)
+        if path == "/api/models":
+            return self.models(body)
+        if path == "/api/secret":
+            return self.store_key(body)
         if path == "/api/evaluate":
             target = evaluator.target(body.get("target"))
             if target["repo"]:
@@ -485,6 +563,15 @@ class Panel:
         if path in ("/api/install", "/api/install/preview"):
             return self.install_post(path, body)
         raise PanelError("Not found", HTTPStatus.NOT_FOUND)
+
+
+def _typed_key(value):
+    """A key typed on the page, or None. It becomes an HTTP header, so only visible ASCII is accepted."""
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"[\x21-\x7e]{8,4000}", value.strip()):
+        raise PanelError("A chave tem caracteres inválidos ou é curta demais")
+    return value.strip()
 
 
 def _ingest_host(posthog):

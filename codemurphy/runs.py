@@ -39,7 +39,8 @@ CAUSES = tuple((re.compile(pattern, re.IGNORECASE), kind, title, cause) for patt
      "O token do job não tem a permissão necessária, ou o GitHub App do CodeMurphy não está instalado ou configurado "
      "neste repositório."),
     (r"HTTP 40[13]", "key", "Chave do provedor recusada",
-     "A chave do provedor de IA no secret do repositório é inválida, foi revogada ou não tem acesso ao modelo."),
+     "A chave do provedor de IA no secret do repositório é inválida, foi revogada ou não tem acesso ao modelo "
+     "(no OpenCode Go, também quando a assinatura não está ativa)."),
     (r"secret is empty|Missing environment variable", "key", "Falta a chave do provedor",
      "O secret com a chave do provedor de IA está vazio ou não existe neste repositório."),
     (r"HTTP 402", "credits", "Sem créditos no provedor", "A conta do provedor de IA está sem saldo para este modelo."),

@@ -41,7 +41,12 @@ PROVIDERS = {
     "anthropic": ("ANTHROPIC_API_KEY", "anthropic-api-key"),
     "openrouter": ("OPENROUTER_API_KEY", "openrouter-api-key"),
     "cline": ("CLINE_API_KEY", "cline-api-key"),
+    "opencode-go": ("OPENCODE_API_KEY", "opencode-api-key"),
 }
+# First release whose Action knows the provider; an older pin would reject the config and stop every review.
+PROVIDER_SINCE = {"opencode-go": (0, 12, 0)}
+# Settings for any model of the provider: most OpenCode Go models reason before answering, which takes tokens and time.
+PROVIDER_DEFAULTS = {"opencode-go": {"entry": {"max_output_tokens": 32000}, "review": {"timeout": 300}}}
 # Starting points the wizard offers. Each is a model entry (without id) plus review settings it needs.
 PRESETS = {
     "cline-deepseek": {
@@ -61,6 +66,10 @@ PRESETS = {
     "openrouter-claude": {
         "label": "OpenRouter · Claude Sonnet 4.6", "provider": "openrouter", "model": "anthropic/claude-sonnet-4.6",
         "entry": {"token_parameter": "max_tokens", "json_schema": True, "max_output_tokens": 4000}, "review": {}},
+    # The wizard replaces the model with one picked from the live list (catalog.py).
+    "opencode-go": {
+        "label": "OpenCode Go · modelo da assinatura", "provider": "opencode-go", "model": "glm-5.3",
+        **PROVIDER_DEFAULTS["opencode-go"]},
 }
 
 
@@ -93,6 +102,7 @@ def _model(raw, label):
         raise InstallError(f"{label}: provider must be one of " + ", ".join(PROVIDERS))
     if base and provider != base["provider"]:
         base = {}  # another provider: the preset's tuning does not apply
+    base = base or PROVIDER_DEFAULTS.get(provider, {})
     model = raw.get("model") or base.get("model")
     if not isinstance(model, str) or not MODEL_NAME.fullmatch(model):
         raise InstallError(f"{label}: invalid model name")
@@ -355,6 +365,60 @@ def resolve_release(github, preferred, pinned=None):
                            f"Create the tag v{preferred} on {ACTION_REPO}, or set install.action in the panel "
                            "settings.", HTTPStatus.CONFLICT)
     return {"sha": versions[chosen], "version": ".".join(map(str, chosen))}
+
+
+def require_release(release, providers):
+    """Refuses a release whose Action does not know one of the providers."""
+    for provider in providers:
+        since = PROVIDER_SINCE.get(provider, MIN_RELEASE)
+        if _version("v" + release["version"]) < since:
+            raise InstallError(f"{provider} needs CodeMurphy v{'.'.join(map(str, since))} or newer and the release "
+                               f"to pin is v{release['version']}", HTTPStatus.CONFLICT)
+    return release
+
+
+_USES = re.compile(r"^(?P<head>[ \t]*(?:-[ \t]+)?uses:[ \t]*)(?P<action>" + re.escape(ACTION_REPO) +
+                   r"(?:/[\w./-]+)?)@[^\s#]+(?:[ \t]*#[ \t]*v(?P<version>\d+\.\d+\.\d+))?[^\n]*$", re.M)
+_KEY_INPUTS = {field for _, field in PROVIDERS.values()} | {"compatible-api-key"}
+
+
+def upgrade_workflow(text, providers, release):
+    """An existing caller workflow changed so its review step can use `providers`: each key is passed next to the keys
+    already there, and pins older than the first release that knows the provider move to `release`.
+    Returns the same text when nothing is missing."""
+    lines, run, added = text.split("\n"), None, 0
+    needed = [(PROVIDERS[p][1], PROVIDERS[p][0]) for p in dict.fromkeys(providers)]
+    result = []
+
+    def close():
+        nonlocal added
+        if run:
+            for field, env in needed:
+                if field not in run["fields"]:
+                    result.append(f"{run['indent']}{field}: ${{{{ secrets.{env} }}}}{run['end']}")
+                added += 1
+    for line in lines:
+        match = re.match(r"([ \t]*)([a-z-]+):", line)
+        if match and match[2] in _KEY_INPUTS:
+            if not run:
+                run = {"indent": match[1], "fields": set(), "end": "\r" if line.endswith("\r") else ""}
+            run["fields"].add(match[2])
+        else:
+            close()
+            run = None
+        result.append(line)
+    close()
+    if needed and not added:
+        raise InstallError(f"{WORKFLOW_PATH} passes no provider key to CodeMurphy, so I cannot tell where to add "
+                           f"{needed[0][0]}. Reinstall it from the Install tab or edit it by hand", HTTPStatus.CONFLICT)
+    text = "\n".join(result)
+    since = max((PROVIDER_SINCE.get(p, MIN_RELEASE) for p in providers), default=MIN_RELEASE)
+    if any(_version("v" + (m["version"] or "0.0.0")) < since for m in _USES.finditer(text)):
+        # Every CodeMurphy action moves together, as the generated workflow asks.
+        require_release(release, providers)
+        text = _USES.sub(lambda m: f"{m['head']}{m['action']}@{release['sha']} # v{release['version']}"
+                         + ("\r" if m[0].endswith("\r") else ""), text)
+    return text
 
 
 def list_repos(github, owners=()):
