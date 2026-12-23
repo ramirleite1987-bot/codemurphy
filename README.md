@@ -331,8 +331,8 @@ Para manter a revisão curta e evitar reprocessar o mesmo PR, configure em
   por PR na última hora; as demais execuções terminam sem chamar modelos.
 
 Quando uma execução com publicação termina sem revisão (limite de linhas, diff
-que não coube, falha do modelo ou limite por hora), o CodeMurphy deixa um
-comentário no PR com o motivo e o link da execução. É um só comentário por PR,
+que não coube, nenhum arquivo dentro de `include`, falha do modelo ou limite por
+hora), o CodeMurphy deixa um comentário no PR com o motivo e o link da execução. É um só comentário por PR,
 atualizado a cada push e marcado como concluído quando a revisão sai.
 
 Uma chamada que falha com HTTP 429 ou 5xx é repetida uma vez, após 1 segundo,
