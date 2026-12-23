@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+from threading import Timer
 
 from .config import SHA
 
@@ -10,19 +11,25 @@ class GitError(RuntimeError):
     pass
 
 
-def git(root, *args, limit=16_000_000):
+def git(root, *args, limit=16_000_000, timeout=None, env=None, codes=(0,)):
+    """Output of one Git command. `codes` are the exit codes that are an answer; `timeout` stops a slow one."""
     cmd = ["git", "--no-replace-objects", "-C", str(root), "-c", "core.quotePath=true", "-c", "core.fsmonitor=false", *args]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}) as p:
+                          env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", **(env or {})}) as p:
+        timer = Timer(timeout, p.kill) if timeout else None
+        if timer:
+            timer.start()
         try:
             output = p.stdout.read(limit + 1)
             if len(output) > limit:
                 p.kill()
                 raise GitError("Git output exceeds the limit; review a smaller change")
-            if p.wait(timeout=30):
+            if p.wait(timeout=30) not in codes:
                 raise GitError(f"git {args[0]} failed; check the repository and refs")
             return output
         finally:
+            if timer:
+                timer.cancel()
             if p.poll() is None:
                 p.kill()
 

@@ -1,5 +1,6 @@
 """OpenAI Chat Completions compatible, OpenRouter, OpenCode Go, and Anthropic Messages providers."""
 from dataclasses import dataclass
+import json
 import os
 import uuid
 
@@ -20,9 +21,17 @@ SESSION_ID = f"codemurphy-{uuid.uuid4().hex}"
 
 
 class ModelError(RuntimeError):
-    def __init__(self, message, *, retryable=False):
+    def __init__(self, message, *, retryable=False, status=None):
         super().__init__(message)
         self.retryable = retryable
+        self.status = status
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: str
 
 
 @dataclass(frozen=True)
@@ -33,6 +42,13 @@ class Reply:
     resolved_model: str | None = None
     billed_usd: float | None = None
     stop_reason: str | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
+    # The assistant turn as the provider sent it, to replay in the next request of a conversation.
+    message: dict | None = None
+
+
+# DeepSeek rejects a tool conversation without its reasoning_content; OpenRouter and Cline use the other two names.
+_REPLAYED = ("content", "tool_calls", "reasoning_content", "reasoning", "reasoning_details")
 
 
 def _tokens(value):
@@ -43,14 +59,56 @@ def _charge(value):
     return float(value) if type(value) in (int, float) and 0 <= value <= 1_000_000_000 else None
 
 
-def call(model, system, data, timeout, *, schema=None, key=None):
-    """One request. `key` replaces the credential of the environment (the panel holds its own)."""
+def _anthropic_messages(messages):
+    """Tool results are user content there, and all results of one turn belong in the same message."""
+    result = []
+    for item in messages:
+        role = "assistant" if item["role"] == "assistant" else "user"
+        if item["role"] == "assistant":
+            blocks = item["message"]["content"]
+        elif item["role"] == "tool":
+            blocks = [{"type": "tool_result", "tool_use_id": item["id"], "content": item["content"]}]
+        else:
+            blocks = [{"type": "text", "text": item["content"]}]
+        if result and result[-1]["role"] == role:
+            result[-1]["content"] = result[-1]["content"] + blocks
+        else:
+            result.append({"role": role, "content": blocks})
+    # Every turn repeats the conversation so far: mark its end so the next turn reads it from the prompt cache.
+    last = result[-1]["content"]
+    result[-1]["content"] = last[:-1] + [{**last[-1], "cache_control": {"type": "ephemeral"}}]
+    return result
+
+
+def _openai_messages(messages):
+    rows = {"assistant": lambda item: {"role": "assistant", **item["message"]},
+            "tool": lambda item: {"role": "tool", "tool_call_id": item["id"], "content": item["content"]},
+            "user": lambda item: {"role": "user", "content": item["content"]}}
+    return [rows[item["role"]](item) for item in messages]
+
+
+def _tool_calls(rows, anthropic):
+    if anthropic:
+        calls = [(x["id"], x["name"], json.dumps(x["input"])) for x in rows if x.get("type") == "tool_use"]
+    else:
+        calls = [(x["id"], x["function"]["name"], x["function"].get("arguments") or "{}") for x in rows or ()]
+    if any(not isinstance(value, str) for call in calls for value in call):
+        raise TypeError
+    return tuple(ToolCall(*call) for call in calls)
+
+
+def call(model, system, data, timeout, *, schema=None, key=None, tools=None):
+    """One request. `key` replaces the credential of the environment (the panel holds its own).
+
+    With `tools`, `data` is the conversation so far: user texts, replies (their `message`) and tool results.
+    """
     key = key or (os.environ.get(model.api_key_env) if model.api_key_env else None)
     if model.api_key_env and not key:
         raise ModelError(f"Missing environment variable {model.api_key_env}")
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     payload = {"model": model.model, model.token_parameter: model.max_output_tokens,
-               "messages": [{"role": "user", "content": data}]}
+               "messages": [{"role": "user", "content": data}] if tools is None else
+                           (_anthropic_messages if model.provider == "anthropic" else _openai_messages)(data)}
     if model.temperature is not None:
         payload["temperature"] = model.temperature
     anthropic = model.provider == "anthropic"
@@ -59,6 +117,9 @@ def call(model, system, data, timeout, *, schema=None, key=None):
         if key:
             headers["x-api-key"] = key
         payload["system"] = system
+        if tools is not None:
+            payload["tools"] = [{"name": t["name"], "description": t["description"],
+                                 "input_schema": t["parameters"]} for t in tools]
         path = "/messages"
     else:
         if key:
@@ -70,7 +131,10 @@ def call(model, system, data, timeout, *, schema=None, key=None):
             headers["User-Agent"] = USER_AGENT
             headers["x-opencode-session"] = SESSION_ID
         payload["messages"].insert(0, {"role": "system", "content": system})
-        if model.json_schema:
+        if tools is not None:
+            # The answer arrives as the arguments of a tool, so response_format does not apply.
+            payload["tools"] = [{"type": "function", "function": t} for t in tools]
+        elif model.json_schema:
             if schema is None:
                 raise ModelError("A response schema is required for this model")
             payload["response_format"] = {
@@ -83,7 +147,8 @@ def call(model, system, data, timeout, *, schema=None, key=None):
             payload["provider"] = {"zdr": True, "data_collection": "deny", "require_parameters": True}
             if model.reasoning_effort is not None:
                 # exclude: the reasoning text is not needed and must not end up in the reply.
-                payload["reasoning"] = {"effort": model.reasoning_effort, "exclude": True}
+                # A tool conversation is the exception: some models need their reasoning back on the next turn.
+                payload["reasoning"] = {"effort": model.reasoning_effort, "exclude": tools is None}
         elif model.reasoning_effort is not None:
             payload["reasoning_effort"] = model.reasoning_effort
         path = "/chat/completions"
@@ -95,9 +160,11 @@ def call(model, system, data, timeout, *, schema=None, key=None):
             # The model used its whole output budget (usually on reasoning) and wrote no answer; the same
             # request would do it again, so it is not retried.
             raise ModelError(EMPTY_RESPONSE_ERROR) from None
-        raise ModelError(str(exc), retryable=exc.status in RETRYABLE_STATUSES) from None
+        raise ModelError(str(exc), retryable=exc.status in RETRYABLE_STATUSES,
+                         status=exc.status) from None
     try:
         usage = result.get("usage") or {}
+        calls, message = (), None
         if anthropic:
             content = "\n".join(c["text"] for c in result["content"] if c.get("type") == "text")
             base = _tokens(usage.get("input_tokens"))
@@ -105,10 +172,16 @@ def call(model, system, data, timeout, *, schema=None, key=None):
             in_tokens = base + sum(cached) if base is not None and None not in cached else None
             out_tokens = _tokens(usage.get("output_tokens"))
             reason = result.get("stop_reason")
+            if tools is not None:
+                calls, message = _tool_calls(result["content"], True), {"content": result["content"]}
         else:
             choice = result["choices"][0]
             content = choice["message"].get("content")
             reason = choice.get("finish_reason")
+            if tools is not None:
+                calls = _tool_calls(choice["message"].get("tool_calls"), False)
+                message = {"content": "", **{name: choice["message"][name] for name in _REPLAYED
+                                             if choice["message"].get(name)}}
             in_tokens = _tokens(usage.get("prompt_tokens"))
             out_tokens = _tokens(usage.get("completion_tokens"))
         stop = ("output_limit" if reason in ("max_tokens", "length") else
@@ -119,6 +192,7 @@ def call(model, system, data, timeout, *, schema=None, key=None):
         if not isinstance(resolved, str) or not 0 < len(resolved) <= 180:
             resolved = None
         charge = _charge(usage.get("cost")) if model.provider == "openrouter" else None
-        return Reply(content if isinstance(content, str) else "", in_tokens, out_tokens, resolved, charge, stop)
+        return Reply(content if isinstance(content, str) else "", in_tokens, out_tokens, resolved, charge, stop,
+                     calls, message)
     except (AttributeError, IndexError, KeyError, TypeError):
         raise ModelError("Unrecognized provider response") from None

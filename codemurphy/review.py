@@ -13,7 +13,8 @@ from uuid import uuid4
 from .config import RUBRIC, SEVERITIES, match_path
 from .context import ReferenceIndex
 from .diff import make_batches, scan_coverage, scan_lines
-from .providers import ModelError, call
+from .explore import GUIDE, SUBMIT, Session, converse
+from .providers import ModelError, Reply, call
 from .redact import redact
 from .render import safe_replacement
 
@@ -161,6 +162,8 @@ def config_fingerprint(config):
             del data[field]
     if not config.anchored_evidence:
         del data["anchored_evidence"]
+    if config.explore is None:
+        del data["explore"]
     # When and whether a PR is reviewed does not change what a review is.
     for field in ("max_changed_lines", "skip_bots", "skip_label", "max_reviews_per_hour", "approval",
                   "workflow_publish", "workflow_review_mode"):
@@ -382,14 +385,25 @@ _MIN_REQUEST_SECONDS = 5
 _RETRY_PAUSE = 1
 
 
-def _request(model, system, data, config, provider, parse, schema=None, deadline=None):
+class _Explorer:
+    """What the conversations of one review share: the repository and how long each may look around."""
+
+    def __init__(self, repository, limits, seconds):
+        self.repository, self.limits, self.seconds = repository, limits, seconds
+
+
+def _request(model, system, data, config, provider, parse, schema, deadline=None, explorer=None):
+    """One answer from the model. `parse(content, refs)` gets the references read while exploring."""
     started = time.perf_counter()
-    reply = None
+    replies = []
     retried = False
-    try:
+    session = Session(explorer.repository) if explorer else None
+
+    def ask(system, data, tools=None):
+        nonlocal retried
         while True:
             try:
-                reply = _call(model, system, data, config, provider, schema, deadline)
+                reply = _call(model, system, data, config, provider, schema, deadline, tools)
                 break
             except ModelError as exc:
                 # One more try for a provider-side failure, and only while the deadline leaves room for it.
@@ -398,28 +412,65 @@ def _request(model, system, data, config, provider, parse, schema=None, deadline
                     raise
                 retried = True
                 time.sleep(_RETRY_PAUSE)
+        replies.append(reply)
         stop = getattr(reply, "stop_reason", None)
         if stop == "output_limit":
             raise ModelError("Model response reached its output token limit")
         if stop == "refused":
             raise ModelError("Model refused or filtered the response")
-        issues, rejected, filtered = parse(reply.content)
+        return reply
+
+    def explore():
+        submit = {"name": SUBMIT, "description": "Submit the complete answer and finish.", "parameters": schema}
+        content = converse(lambda messages, tools: ask(system + GUIDE, messages, tools), data, submit, session,
+                           explorer.limits, stop_at=started + explorer.seconds)
+        return parse(content, session.refs)
+
+    try:
+        if session:
+            try:
+                issues, rejected, filtered = explore()
+            except ModelError as exc:
+                # A model or endpoint without tool support still gives the review it gave before.
+                if not (exc.status in _NO_TOOLS_STATUSES or exc.status is None and replies):
+                    raise
+                session.fallback = str(exc)
+                issues, rejected, filtered = parse(ask(system, data).content, {})
+        else:
+            issues, rejected, filtered = parse(ask(system, data).content, {})
         error = None
     except ModelError as exc:
         issues, rejected, filtered = [], Counter(), 0
         error = f"{exc} (after a retry)" if retried else str(exc)
+    if session:
+        session.turns = len(replies)
     ended = time.perf_counter()
-    return issues, rejected, filtered, reply, error, round((ended - started) * 1000, 1), started, ended
+    return (issues, rejected, filtered, _combined(replies), error, round((ended - started) * 1000, 1), started, ended,
+            session)
 
 
-def _call(model, system, data, config, provider, schema, deadline):
+# How a provider answers a request whose tools, or replayed conversation, it does not accept.
+_NO_TOOLS_STATUSES = frozenset({400, 404, 405, 413, 415, 422, 501})
+
+
+def _combined(replies):
+    """The replies of one conversation as one, so that usage and cost count every turn."""
+    if len(replies) < 2:
+        return replies[0] if replies else None
+    last = replies[-1]
+    return Reply(last.content, _sum_known([x.input_tokens for x in replies]),
+                 _sum_known([x.output_tokens for x in replies]), last.resolved_model,
+                 _sum_known([x.billed_usd for x in replies]), last.stop_reason)
+
+
+def _call(model, system, data, config, provider, schema, deadline, tools=None):
     timeout = config.timeout
     if deadline is not None:
         remaining = int(deadline - time.perf_counter())
         if remaining < _MIN_REQUEST_SECONDS:
             raise ModelError(DEADLINE_ERROR)
         timeout = min(timeout, remaining)
-    options = {"schema": schema} if model.json_schema else {}
+    options = {"tools": tools} if tools is not None else {"schema": schema} if model.json_schema else {}
     return provider(model, system, data, timeout, **options)
 
 
@@ -438,7 +489,15 @@ def _aggregate(model, results):
     rejected = Counter()
     for row in rows:
         rejected.update(row[1])
-    return issues, {"provider": model.provider, "model": redact(model.model),
+    sessions = [x[8] for x in results if x[8]]
+    exploration = {}
+    if sessions:
+        calls = Counter(entry["tool"] for session in sessions for entry in session.log)
+        exploration["exploration"] = {
+            "turns": sum(session.turns for session in sessions), "tool_calls": dict(sorted(calls.items())),
+            "fallbacks": sum(session.fallback is not None for session in sessions),
+            "fallback_reasons": sorted({redact(session.fallback)[:160] for session in sessions if session.fallback})}
+    return issues, {"provider": model.provider, "model": redact(model.model), **exploration,
                     "requests": len(results), "failed_requests": len(results) - len(rows),
                     "resolved_models": sorted({redact(x[3].resolved_model) for x in results
                                                if x[3] and x[3].resolved_model}),
@@ -452,12 +511,12 @@ def _aggregate(model, results):
                     "wall_ms": round((max(x[7] for x in results) - min(x[6] for x in results)) * 1000, 1) if results else None}
 
 
-def _review_batch(model, pack, config, provider, deadline=None, *, formal=False):
+def _review_batch(model, pack, config, provider, deadline=None, *, formal=False, explorer=None):
     system, data, by_location, refs, by_id = pack
     anchors = by_id if config.anchored_evidence else by_location
     return _request(model, system, data, config, provider,
-                    lambda content: _result(content, anchors, refs, config, model.id, formal=formal),
-                    _finding_schema(config, anchors) if model.json_schema else None, deadline)
+                    lambda content, read: _result(content, anchors, {**refs, **read}, config, model.id, formal=formal),
+                    _finding_schema(config, anchors) if model.json_schema or explorer else None, deadline, explorer)
 
 
 def _confirmation(content, candidates, *, anchored=False):
@@ -479,7 +538,7 @@ def _confirmation(content, candidates, *, anchored=False):
     return list(confirmed.values()), Counter({"unconfirmed_by_verifier": declined} if declined else {}), 0
 
 
-def _verify_batch(model, pack, issues, config, provider, deadline=None):
+def _verify_batch(model, pack, issues, config, provider, deadline=None, explorer=None):
     system, data, *_ = pack
     candidates = {x["id"]: x for x in issues}
     prompt = _VERIFY_SYSTEM
@@ -502,10 +561,11 @@ def _verify_batch(model, pack, issues, config, provider, deadline=None):
     payload = json.dumps({"input": json.loads(data), "candidates": issues}, ensure_ascii=False,
                          separators=(",", ":"))
     return _request(model, prompt, payload, config, provider,
-                    lambda body: _confirmation(body, candidates, anchored=config.anchored_evidence), schema, deadline)
+                    lambda body, _: _confirmation(body, candidates, anchored=config.anchored_evidence), schema, deadline,
+                    explorer)
 
 
-def _verification(pool, model, packs, issues, config, provider, deadline=None):
+def _verification(pool, model, packs, issues, config, provider, deadline=None, explorer=None):
     jobs = []
     checked = withheld = 0
     for index, pack in enumerate(packs):
@@ -517,7 +577,8 @@ def _verification(pool, model, packs, issues, config, provider, deadline=None):
                                                             -x["confidence"], x["id"]))[:12]
         checked += len(proposals)
         withheld += len(unique) - len(proposals)
-        jobs.append((index, pool.submit(_verify_batch, model, pack, proposals, config, provider, deadline)))
+        jobs.append((index, pool.submit(_verify_batch, model, pack, proposals, config, provider, deadline,
+                                        explorer)))
     completed = {index: job.result() for index, job in jobs}
     rows = list(completed.values())
     _, stats = _aggregate(model, rows)
@@ -534,7 +595,10 @@ def _request_status(row):
 
 
 def run_review(config, files, refs=(), *, mode="primary", static_only=False, provider=call,
-               source=None, pr_text=None, warnings=(), formal=False):
+               source=None, pr_text=None, warnings=(), formal=False, repository=None):
+    """`repository` (explore.Repository) lets the models look around when context.explore is on."""
+    if config.explore is None:
+        repository = None
     started = time.perf_counter()
     deadline = started + config.deadline if config.deadline else None
     batches, coverage = make_batches(files, config)
@@ -568,6 +632,8 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
         data = {"diff": rows, "context": [x.payload(numbered=config.anchored_evidence) for x in relevant]}
         if config.include_pr_text and pr_text:
             data["pr"] = redact(pr_text)[:3000]
+        if repository:
+            data["changed_files"] = repository.changed_files(paths)
         packs.append((_system(config, rules, relevant), json.dumps(data, ensure_ascii=False, separators=(",", ":")),
                       anchors, {x.id: x for x in relevant}, by_id))
         context_trace.append({
@@ -587,6 +653,12 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
     skip_verification = bool(models and config.verify_paths and not formal) and not any(
         match_path(path, pattern) for file in files for path in (file.path, file.previous_path)
         if path for pattern in config.verify_paths)
+    explorer = None
+    if repository and packs:
+        # Under a deadline each conversation gets a share of it, and keeps a third of that share to answer.
+        waves = math.ceil(len(packs) * len(models) / config.max_parallel) + bool(config.verify_with)
+        seconds = config.deadline / waves * 2 / 3 if config.deadline else 2 * config.timeout
+        explorer = _Explorer(repository, config.explore, seconds)
     if models:
         with ThreadPoolExecutor(max_workers=config.max_parallel) as pool:
             jobs = {model.id: [] for model in models}
@@ -594,7 +666,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             for pack in packs:
                 for model in models:
                     jobs[model.id].append(pool.submit(_review_batch, model, pack, config, provider, deadline,
-                                                      formal=formal))
+                                                      formal=formal, explorer=explorer))
             # Start verification as soon as the primary finishes, while shadow reviews can still run.
             completed = {}
             for model in sorted(models, key=lambda m: m.id != config.primary):
@@ -605,20 +677,28 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
                     continue
                 verifier = next(m for m in config.models if m.id == config.verify_with)
                 verification, verifier_rows = _verification(
-                    pool, verifier, packs, issues, config, provider, deadline)
+                    pool, verifier, packs, issues, config, provider, deadline, explorer)
                 if formal:
                     verification["escalated_ids"] = [x["id"] for x in issues if x["confidence"] < config.min_confidence]
                     verification["unresolved_ids"] = unresolved_serious(issues, verification)
                 for index, row in verifier_rows.items():
-                    context_trace[index]["verifier"] = {"model": verifier.id, "status": _request_status(row)}
+                    context_trace[index]["verifier"] = {"model": verifier.id, "status": _request_status(row),
+                                                        **({"explored": row[8].log} if row[8] else {})}
             # Keep the original model order in the report, independent of scheduling.
             for model in models:
                 results[model.id], stats[model.id], rows = completed[model.id]
                 for item, row in zip(context_trace, rows, strict=True):
                     item["reviewers"][model.id] = _request_status(row)
+                    if row[8]:
+                        item.setdefault("explored", {})[model.id] = row[8].log
     proposed = (results["static"] + results[config.primary] if config.verify_with and models else
                 [item for issues in results.values() for item in issues])
     findings = merge_findings(_confirmed(proposed, verification))
+    warnings = list(warnings)
+    for label, metrics in [*stats.items(), *([("verifier", verification)] if verification else [])]:
+        if fallbacks := metrics.get("exploration", {}).get("fallbacks"):
+            warnings.append(f"{label}: {fallbacks} of {metrics['requests']} batches were reviewed without looking around "
+                            f"the repository ({'; '.join(metrics['exploration']['fallback_reasons'])})")
     prompt_version = PROMPT_VERSION if config.anchored_evidence else LEGACY_PROMPT_VERSION
     return {"schema": 1, "run_id": uuid4().hex, "created_at": datetime.now(timezone.utc).isoformat(),
             "source": source or {}, "mode": "static" if static_only else mode, "primary": config.primary,
@@ -628,6 +708,6 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             "verification": verification, "language": config.language,
             **({"verification_skipped": "no_matching_paths"} if skip_verification else {}),
             "private_context": any(r.private for r in refs),
-            "context_available": len(refs), "context_used": len(used_refs), "warnings": list(warnings),
+            "context_available": len(refs), "context_used": len(used_refs), "warnings": warnings,
             "context_trace": context_trace,
             "wall_ms": round((time.perf_counter() - started) * 1000, 1)}
