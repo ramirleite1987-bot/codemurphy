@@ -26,7 +26,8 @@ LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}\Z")
 # Credential variables a base-branch config may name: the ones the GitHub Action exposes.
 BASE_CONFIG_KEY_ENVS = frozenset({None, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                  "OPENROUTER_API_KEY", "CLINE_API_KEY", "CODEMURPHY_MODEL_API_KEY"})
+                                  "OPENROUTER_API_KEY", "CLINE_API_KEY", "OPENCODE_API_KEY",
+                                  "CODEMURPHY_MODEL_API_KEY"})
 
 
 class ConfigError(ValueError):
@@ -240,9 +241,12 @@ def _model(value):
         "anthropic": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
         "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
         "cline": ("https://api.cline.bot/api/v1", "CLINE_API_KEY"),
+        # Go serves every text model through Chat Completions, translating when the model speaks another API.
+        "opencode-go": ("https://opencode.ai/inference/go/openai/v1", "OPENCODE_API_KEY"),
     }
+    official = {"openrouter": "OpenRouter", "cline": "Cline", "opencode-go": "OpenCode Go"}
     if not isinstance(provider, str) or provider not in endpoints:
-        raise ConfigError("model.provider must be openai-compatible, anthropic, openrouter or cline")
+        raise ConfigError("model.provider must be openai-compatible, anthropic, openrouter, cline or opencode-go")
     anthropic = provider == "anthropic"
     default_url, default_key_env = endpoints[provider]
     url = string(m.get("base_url", default_url), "model.base_url", 500).rstrip("/")
@@ -257,8 +261,8 @@ def _model(value):
     except ValueError:
         raise ConfigError("model.base_url must be HTTPS (HTTP is allowed on loopback only)") from None
     key_env = m.get("api_key_env", default_key_env)
-    if provider in ("openrouter", "cline") and (url != default_url or key_env is None):
-        raise ConfigError(f"{'OpenRouter' if provider == 'openrouter' else 'Cline'} requires its official base URL "
+    if provider in official and (url != default_url or key_env is None):
+        raise ConfigError(f"{official[provider]} requires its official base URL "
                           "and an API key environment variable")
     if key_env is not None and (not isinstance(key_env, str) or not ENV.fullmatch(key_env)):
         raise ConfigError("model.api_key_env must be an environment variable name or null")
@@ -268,7 +272,7 @@ def _model(value):
         raise ConfigError("The telemetry credential environment variable is reserved for PostHog")
     key_hosts = {"OPENAI_API_KEY": "api.openai.com", "ANTHROPIC_API_KEY": "api.anthropic.com",
                  "GEMINI_API_KEY": "generativelanguage.googleapis.com", "OPENROUTER_API_KEY": "openrouter.ai",
-                 "CLINE_API_KEY": "api.cline.bot"}
+                 "CLINE_API_KEY": "api.cline.bot", "OPENCODE_API_KEY": "opencode.ai"}
     if key_env in key_hosts and (u.scheme != "https" or u.hostname != key_hosts[key_env] or
                                  u.port not in (None, 443)):
         raise ConfigError("Use a dedicated API key environment variable for a custom provider URL")
@@ -284,13 +288,16 @@ def _model(value):
     effort = m.get("reasoning_effort")
     if effort is not None and (anthropic or effort not in REASONING_EFFORTS):
         raise ConfigError("model.reasoning_effort must be one of " + ", ".join(REASONING_EFFORTS) +
-                          " and is only for OpenAI-compatible endpoints, OpenRouter and Cline")
+                          " and is only for OpenAI-compatible endpoints, OpenRouter, Cline and OpenCode Go")
     prices = []
     for name in ("input_usd_per_million", "output_usd_per_million"):
         prices.append(number(m[name], f"model.{name}", 0, 1_000_000) if name in m else None)
     if (prices[0] is None) != (prices[1] is None):
         raise ConfigError("Set both per-million prices or leave both unset")
-    return Model(identifier, provider, string(m.get("model"), "model.model", 180), url,
+    name = string(m.get("model"), "model.model", 180)
+    if provider == "opencode-go":
+        name = string(name.removeprefix("opencode-go/"), "model.model")  # OpenCode's own config writes the prefix
+    return Model(identifier, provider, name, url,
                  key_env, *prices, integer(m.get("max_output_tokens", 2400), "max_output_tokens", 256, MAX_OUTPUT_TOKENS), param, json_mode, json_schema, temperature,
                  effort)
 

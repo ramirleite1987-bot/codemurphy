@@ -1,14 +1,17 @@
 "use strict";
 // CodeMurphy panel. Every value from the server is written as text, never as HTML.
 
-const PROVIDERS = ["openai-compatible", "anthropic", "openrouter", "cline"];
+const PROVIDERS = ["openai-compatible", "anthropic", "openrouter", "cline", "opencode-go"];
 const KEY_BY_PROVIDER = { "openai-compatible": "OPENAI_API_KEY", anthropic: "ANTHROPIC_API_KEY",
-  openrouter: "OPENROUTER_API_KEY", cline: "CLINE_API_KEY" };
-const KEY_ENVS = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "CLINE_API_KEY", "GEMINI_API_KEY",
+  openrouter: "OPENROUTER_API_KEY", cline: "CLINE_API_KEY", "opencode-go": "OPENCODE_API_KEY" };
+const PROVIDER_LABELS = { "openai-compatible": "OpenAI", anthropic: "Anthropic", openrouter: "OpenRouter", cline: "Cline",
+  "opencode-go": "OpenCode Go" };
+const KEY_ENVS = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "CLINE_API_KEY", "OPENCODE_API_KEY",
+  "GEMINI_API_KEY",
   "CODEMURPHY_MODEL_API_KEY"];
 const EFFORTS = ["", "none", "minimal", "low", "medium", "high"];
 const $ = (id) => document.getElementById(id);
-const state = { info: null, repo: null, config: null, loaded: null };
+const state = { info: null, repo: null, config: null, loaded: null, secrets: {}, checking: new Set(), keyNotes: {} };
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -124,6 +127,70 @@ function field(label, input) {
   return el("label", {}, label, input);
 }
 
+// Providers whose current models the panel can list. The text field stays as the fallback and holds the value.
+const CATALOGS = ["opencode-go"];
+
+function modelLabel(m) {
+  const notes = [m.name === m.id ? null : m.id, m.context ? `${fmt.format(Math.round(m.context / 1000))} mil de contexto` : null,
+    m.zdr === true ? "sem retenção" : m.zdr === false ? "guarda dados" : null, m.training ? "usa dados para treino" : null,
+    m.free ? "grátis: pode recusar fora do OpenCode" : null];
+  return [m.name, ...notes.filter(Boolean)].join(" · ");
+}
+
+// The page asks again after five minutes, or at once when a key is typed or the last answer was an error.
+const catalogCache = new Map();
+
+function readCatalog(provider, key) {
+  const cached = catalogCache.get(provider);
+  if (!key && cached && Date.now() - cached.at < 300000) return cached.models;
+  const models = api("/api/models", { provider, key }).then((data) => {
+    if (!data.models.length) throw new Error("A lista de modelos veio vazia");
+    return data.models;
+  });
+  if (!key) {
+    catalogCache.set(provider, { at: Date.now(), models });
+    models.catch(() => catalogCache.delete(provider));
+  }
+  return models;
+}
+
+async function attachCatalog(input, provider, key = "") {
+  const box = input.parentNode;
+  box.querySelectorAll(".catalog").forEach((node) => node.remove());
+  input.hidden = false;
+  if (!CATALOGS.includes(provider)) return;
+  const hint = el("span", { class: "catalog", role: "status" }, "Buscando os modelos disponíveis…");
+  box.append(hint);
+  let models;
+  try {
+    models = await readCatalog(provider, key);
+  } catch (error) {
+    hint.textContent = `${error.message}. Digite o ID do modelo.`;
+    return;
+  }
+  if (!hint.isConnected) return; // another provider or key was chosen meanwhile
+  const current = input.value.trim();
+  const listed = models.some((m) => m.id === current);
+  const pick = el("select", { class: "catalog", "aria-label": "Modelos disponíveis agora", onchange: (e) => {
+    if (e.target.value === "*") {
+      input.hidden = false;
+      input.focus();
+      return;
+    }
+    input.hidden = true;
+    input.value = e.target.value;
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(new CustomEvent("change", { detail: models.find((m) => m.id === input.value) }));
+  } });
+  const other = current && !listed ? [current] : [];
+  options(pick, [...(current ? [] : [""]), ...other, ...models.map((m) => m.id), "*"], current,
+    { ...Object.fromEntries(models.map((m) => [m.id, modelLabel(m)])), "": "Escolha o modelo…",
+      ...Object.fromEntries(other.map((id) => [id, `${id} (fora da lista atual)`])), "*": "Digitar outro ID…" });
+  input.hidden = true;
+  hint.textContent = `${models.length} modelos disponíveis agora`;
+  hint.before(pick);
+}
+
 function modelCard(model, index) {
   const models = state.config.models;
   const set = (key, value) => {
@@ -134,16 +201,31 @@ function modelCard(model, index) {
     set("provider", e.target.value);
     set("api_key_env", KEY_BY_PROVIDER[e.target.value]);
     if (e.target.value === "anthropic") { delete model.reasoning_effort; delete model.json_mode; delete model.json_schema; }
-    render();
+    if (e.target.value === "opencode-go") {
+      // Most Go models reason before answering: room for it, as the install wizard does. Another provider's ID is no use.
+      delete model.model;
+      for (const price of ["input_usd_per_million", "output_usd_per_million", "json_mode", "json_schema", "base_url",
+        "token_parameter"]) delete model[price];
+      model.max_output_tokens = Math.max(model.max_output_tokens || 0, 32000);
+      state.config.review.timeout = Math.max(state.config.review.timeout || 0, 300);
+    }
+    sync();
   } });
-  options(provider, PROVIDERS, model.provider || "openai-compatible");
-  const keyEnv = el("select", { onchange: (e) => set("api_key_env", e.target.value) });
+  options(provider, PROVIDERS, model.provider || "openai-compatible", PROVIDER_LABELS);
+  const keyEnv = el("select", { onchange: (e) => { set("api_key_env", e.target.value); renderSecrets(); } });
   options(keyEnv, KEY_ENVS, model.api_key_env || KEY_BY_PROVIDER[model.provider || "openai-compatible"]);
   const effort = el("select", { disabled: model.provider === "anthropic",
     onchange: (e) => set("reasoning_effort", e.target.value) });
   options(effort, EFFORTS, model.reasoning_effort || "", { "": "padrão" });
   const num = (key, attrs) => el("input", { type: "number", value: model[key] ?? "", ...attrs,
     oninput: (e) => set(key, e.target.value === "" ? "" : Number(e.target.value)) });
+  const name = el("input", { type: "text", value: model.model || "", maxlength: 180, onchange: (e) => {
+    set("model", e.target.value.trim());
+    const limit = e.detail?.output;
+    if (limit && model.max_output_tokens > limit) { model.max_output_tokens = limit; sync(); }
+  } });
+  const nameField = field("Modelo", name);
+  attachCatalog(name, model.provider);
   return el("div", { class: "model" },
     field("ID", el("input", { type: "text", value: model.id || "", maxlength: 64, onchange: (e) => {
       const old = model.id;
@@ -153,8 +235,7 @@ function modelCard(model, index) {
       sync();
     } })),
     field("Provedor", provider),
-    field("Modelo", el("input", { type: "text", value: model.model || "", maxlength: 180,
-      onchange: (e) => set("model", e.target.value.trim()) })),
+    nameField,
     field("Variável da chave", keyEnv),
     field("Raciocínio", effort),
     field("Máx. tokens de saída", num("max_output_tokens", { min: 256, max: 128000, step: 256 })),
@@ -171,13 +252,56 @@ function modelCard(model, index) {
 const RUNNER_LABELS = { "": "padrão do workflow", github: "GitHub (ubuntu-latest)",
   vps: "VPS (runners compartilhados)", "vps-review": "VPS (vaga dedicada à revisão)" };
 
+function secretText(ok) {
+  return ok === true ? "cadastrada nos secrets do repositório."
+    : ok === false ? "falta cadastrar. Sem ela, a revisão com modelo é pulada."
+      : ok === undefined ? "conferindo…" : "não consegui conferir (o token do painel precisa da permissão Secrets: read).";
+}
+
+async function checkSecret(name) {
+  const repo = state.repo;
+  state.checking.add(name);
+  const found = await api("/api/secret?" + new URLSearchParams({ repo, name })).then((d) => d.secrets[name], () => null);
+  if (state.repo !== repo) return;
+  state.checking.delete(name);
+  state.secrets[name] = found ?? null;
+  renderSecrets();
+}
+
+async function storeKey(name, input, note, button) {
+  const repo = state.repo;
+  if (!input.value.trim()) { note.textContent = "Cole a chave."; return; }
+  button.disabled = true;
+  note.textContent = "Gravando…";
+  try {
+    const saved = await api("/api/secret", { repo, name, value: input.value });
+    input.value = "";
+    if (state.repo !== repo) return;
+    state.secrets[name] = true;
+    state.keyNotes[name] = saved.warning ? `Chave gravada, mas ${saved.warning}.` : "Chave gravada.";
+    renderSecrets();
+  } catch (error) {
+    note.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderSecrets() {
-  const entries = Object.entries(state.secrets || {});
-  $("secrets").replaceChildren(...entries.map(([name, ok]) => el("div", { class: `secret ${ok === true ? "ok" : ok === false ? "error" : ""}` },
-    el("code", {}, name), ": ",
-    ok === true ? "cadastrada nos secrets do repositório."
-      : ok === false ? "falta cadastrar em Settings > Secrets and variables > Actions. Sem ela, a revisão com modelo é pulada."
-        : "não consegui conferir (o token do painel precisa da permissão Secrets: read).")));
+  const names = [...new Set((state.config?.models || []).map((m) => m.api_key_env || KEY_BY_PROVIDER[m.provider || "openai-compatible"]))]
+    .filter((name) => KEY_ENVS.includes(name));
+  const typed = Object.fromEntries([...document.querySelectorAll("#secrets input")].map((i) => [i.name, i.value]));
+  $("secrets").replaceChildren(...names.map((name) => {
+    const ok = state.secrets[name];
+    if (ok === undefined && !state.checking.has(name)) checkSecret(name);
+    const line = el("div", { class: `secret ${ok === true ? "ok" : ok === false ? "error" : ""}` }, el("code", {}, name), ": ", secretText(ok));
+    if (!Object.values(KEY_BY_PROVIDER).includes(name)) return line;
+    const input = el("input", { type: "password", name, value: typed[name] || "", autocomplete: "off", maxlength: 4000,
+      "aria-label": `Chave ${name}`, placeholder: ok === true ? "cole para trocar a chave" : "cole a chave" });
+    const note = el("span", { class: "hint", role: "status" }, state.keyNotes[name] || "");
+    const button = el("button", { type: "button", onclick: () => storeKey(name, input, note, button) }, "Gravar chave");
+    return el("div", { class: "key-row" }, line, el("div", { class: "row" }, input, button, note));
+  }));
 }
 
 const APPROVAL_DEFAULTS = { min_score: 80, penalties: { low: 2, medium: 10, high: 30, critical: 100 },
@@ -352,7 +476,9 @@ function bindReviewFields() {
       const result = $("result");
       result.className = "status ok";
       result.replaceChildren("PR aberto: ", el("a", { href: pr.url, target: "_blank", rel: "noopener noreferrer" },
-        `#${pr.number}`), ". A mudança vale depois do merge.");
+        `#${pr.number}`), ". A mudança vale depois do merge.",
+        pr.workflow ? " O PR também atualiza o workflow, para ele receber a chave do novo provedor." : "",
+        pr.warning ? ` Atenção: ${pr.warning}` : "");
       loadConfig(false);
     } catch (error) {
       status("result", error.message, "error");
@@ -365,6 +491,9 @@ function bindReviewFields() {
 async function loadConfig(clearResult = true) {
   state.repo = $("c-repo").value;
   status("c-status", "Carregando…");
+  state.checking = new Set();
+  state.keyNotes = {};
+  $("secrets").replaceChildren(); // a key typed for one repository must not be offered to another
   if (clearResult) status("result", "");
   try {
     const data = await api("/api/config?" + new URLSearchParams({ repo: state.repo }));
@@ -389,7 +518,6 @@ async function loadConfig(clearResult = true) {
 
 const wiz = { options: null, repos: [], repo: null, inspect: null, step: 0, preview: null };
 const STEP_COUNT = 5;
-const PROVIDER_LABELS = { "openai-compatible": "OpenAI", anthropic: "Anthropic", openrouter: "OpenRouter", cline: "Cline" };
 
 function link(href, text) {
   return el("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
@@ -428,6 +556,12 @@ function applyPreset() {
     $("w-model").value = preset.model;
   }
   renderKeys();
+  wizardCatalog();
+}
+
+function wizardCatalog() {
+  const provider = $("w-provider").value;
+  attachCatalog($("w-model"), provider, document.querySelector(`#w-keys input[name="${wiz.options.providers[provider]}"]`)?.value.trim());
 }
 
 async function loadRepos() {
@@ -494,7 +628,9 @@ function renderKeys() {
   const typed = Object.fromEntries([...document.querySelectorAll("#w-keys input")].map((i) => [i.name, i.value]));
   $("w-keys").replaceChildren(...neededKeys().map((name) => el("label", {}, el("code", {}, name),
     el("input", { type: "password", name, value: typed[name] || "", autocomplete: "off", maxlength: 4000,
-      placeholder: "cole a chave (opcional)" }),
+      placeholder: "cole a chave (opcional)",
+      // With the key, the list keeps only the models it can use.
+      onchange: () => { if (wiz.options.providers[$("w-provider").value] === name && CATALOGS.includes($("w-provider").value)) wizardCatalog(); } }),
     secretLine(name))));
 }
 
@@ -648,7 +784,12 @@ function bindWizard() {
   $("w-filter").addEventListener("input", renderRepos);
   $("w-reload").addEventListener("click", loadRepos);
   $("w-preset").addEventListener("change", applyPreset);
-  $("w-provider").addEventListener("change", () => { $("w-preset").value = "custom"; renderKeys(); });
+  $("w-provider").addEventListener("change", () => {
+    $("w-preset").value = "custom";
+    if (CATALOGS.includes($("w-provider").value)) $("w-model").value = "";
+    renderKeys();
+    wizardCatalog();
+  });
   $("w-model").addEventListener("input", () => {
     const preset = wiz.options.presets[$("w-preset").value];
     if (preset && preset.model !== $("w-model").value.trim()) $("w-preset").value = "custom";

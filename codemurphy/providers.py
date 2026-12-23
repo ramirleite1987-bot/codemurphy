@@ -1,7 +1,9 @@
-"""OpenAI Chat Completions compatible, OpenRouter, and Anthropic Messages providers."""
+"""OpenAI Chat Completions compatible, OpenRouter, OpenCode Go, and Anthropic Messages providers."""
 from dataclasses import dataclass
 import os
+import uuid
 
+from . import __version__
 from .http import RequestError, json_request
 
 
@@ -9,6 +11,12 @@ from .http import RequestError, json_request
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 EMPTY_RESPONSE_ERROR = ("Model returned no answer: its output tokens went to reasoning "
                         "(provider reported an empty response); use a non-reasoning model or more output tokens")
+
+
+USER_AGENT = f"codemurphy/{__version__}"
+# OpenCode Go requires a stable session ID per conversation, to route it and reuse the prompt cache. The batches of
+# one review share their instructions, so the whole process is one session. Random: it says nothing about the repository.
+SESSION_ID = f"codemurphy-{uuid.uuid4().hex}"
 
 
 class ModelError(RuntimeError):
@@ -58,6 +66,9 @@ def call(model, system, data, timeout, *, schema=None, key=None):
         if model.provider == "cline":
             # Without it the Cline API answers non-streaming requests in its own shape.
             headers["X-Response-Format"] = "openai"
+        if model.provider == "opencode-go":
+            headers["User-Agent"] = USER_AGENT
+            headers["x-opencode-session"] = SESSION_ID
         payload["messages"].insert(0, {"role": "system", "content": system})
         if model.json_schema:
             if schema is None:
