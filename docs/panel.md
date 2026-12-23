@@ -32,6 +32,14 @@
   um PR. A mudança vale depois do merge, porque a Action só confia na
   configuração da branch de base.
 
+  Em **Chaves**, cole a chave de um provedor e clique em *Gravar chave*: ela vai
+  cifrada para os Actions secrets do repositório na hora, sem PR, e o painel não
+  guarda cópia. No **OpenCode Go**, a lista de modelos vem da API do OpenCode a
+  cada consulta (com cache de 5 minutos na página) e a chave é conferida antes
+  de ser gravada. Se o workflow do repositório ainda não conhece o OpenCode Go,
+  o mesmo PR passa a chave ao CodeMurphy e atualiza a versão fixada (0.12.0 ou
+  mais nova).
+
 - **Instalar**: assistente que instala o CodeMurphy em qualquer repositório em
   que o token do painel pode escrever, com um único PR. Veja
   [instalar pelo painel](#instalar-pelo-painel).
@@ -130,7 +138,7 @@ Credenciais (nunca chegam à página), lidas de credenciais do systemd
 | `github-token` | `CODEMURPHY_PANEL_GITHUB_TOKEN` | Token fine-grained com *Contents* e *Pull requests* de leitura e escrita nos repositórios da lista. *Actions* e *Checks* só de leitura, para o histórico e os erros. Opcional: *Secrets* só de leitura, para mostrar se as chaves estão cadastradas |
 | `posthog-key` | `POSTHOG_PERSONAL_API_KEY` | Personal API key do PostHog com `query:read` |
 | `app-private-key` | `CODEMURPHY_APP_PRIVATE_KEY` | Opcional: PEM do GitHub App, que o assistente grava como segredo em cada repositório instalado |
-| `openai-api-key`, `anthropic-api-key`, `openrouter-api-key`, `cline-api-key` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `CLINE_API_KEY` | Opcionais: chaves da avaliação avulsa |
+| `openai-api-key`, `anthropic-api-key`, `openrouter-api-key`, `cline-api-key`, `opencode-api-key` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `CLINE_API_KEY`, `OPENCODE_API_KEY` | Opcionais: chaves da avaliação avulsa |
 | `posthog-project-key` | `CODEMURPHY_POSTHOG_KEY` | Opcional: project API key (`phc_…`) que o assistente grava como `POSTHOG_PROJECT_KEY` |
 
 Sem o token do GitHub, só as métricas do PostHog aparecem; sem o PostHog, o
@@ -160,7 +168,7 @@ A aba **Instalar** leva cinco passos:
    base, se o workflow e o `.codemurphy.json` já existem e a versão do
    CodeMurphy que será fixada.
 2. **Modelo**: um ponto de partida (Cline Pass DeepSeek com os ajustes que
-   funcionam no leadman, OpenAI, Anthropic ou OpenRouter) ou provedor e modelo
+   funcionam no leadman, OpenAI, Anthropic, OpenRouter ou OpenCode Go) ou provedor e modelo
    livres, mais um verificador opcional. Cada chave pode ser colada aqui; em
    branco, mantém a que já existe no repositório.
 3. **Publicação**: observação (não posta nada), comentários ou aprovar ou

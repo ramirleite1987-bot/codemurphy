@@ -26,6 +26,8 @@ inputs:
     default: ''
   cline-api-key:
     default: ''
+  opencode-api-key:
+    default: ''
   compatible-api-key:
     default: ''
 runs:
@@ -39,6 +41,7 @@ runs:
         ANTHROPIC_API_KEY: '${{ inputs.anthropic-api-key }}'
         OPENROUTER_API_KEY: '${{ inputs.openrouter-api-key }}'
         CLINE_API_KEY: '${{ inputs.cline-api-key }}'
+        OPENCODE_API_KEY: '${{ inputs.opencode-api-key }}'
         CM_PR: '${{ github.event.pull_request.number }}'
         CM_TRUSTED_BASE: '${{ inputs.trusted-base }}'
         CM_CONFIG: '${{ inputs.config-path }}'

@@ -86,8 +86,23 @@ dialog.drawer { margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: min
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .chart text { font-size: 22px; }
   #filters .status { margin-left: 0; }
 }
-.model { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; align-items: end;
-  background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+/* One line per model when there is room: ID, provider, model, key, reasoning, tokens, two prices, remove. */
+#models { container-type: inline-size; }
+.model { display: grid; gap: 10px 8px; align-items: start; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 12px; margin-bottom: 10px; grid-template-columns: .75fr 1.3fr 1.85fr 1.75fr .85fr .75fr .75fr .75fr 36px; }
+.model > * { min-width: 0; } .model label > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model input, .model select, .model .remove { width: 100%; height: 36px; padding: 0 8px; text-overflow: ellipsis; }
+.model select { padding: 0 2px; } .model .remove { margin-top: 22px; padding: 0; } .model .catalog.ready { display: none; }
+.model input[type=number] { appearance: textfield; } .model input::-webkit-inner-spin-button { appearance: none; }
+@container (max-width: 899px) {
+  .model { grid-template-columns: repeat(12, minmax(0, 1fr)); } .model > * { grid-column: span 3; }
+  .model > :nth-child(3) { grid-column: span 6; } .model > :nth-child(n+5) { grid-column: span 2; } .model > .remove { grid-column: span 1; }
+}
+@container (max-width: 559px) {
+  .model > :nth-child(n) { grid-column: span 6; } .model > :nth-child(3), .model > :nth-child(4) { grid-column: 1 / -1; }
+  .model > .remove { grid-column: 1 / -1; margin-top: 0; }
+  .model > .remove::after { content: " Remover"; }
+}
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 18px 0; }
 .hint { color: var(--muted); margin-top: 0; }
 textarea { width: 100%; font-family: ui-monospace, Menlo, monospace; font-size: 12px; margin: 8px 0; }
@@ -120,3 +135,4 @@ pre.code { background: var(--card); border: 1px solid var(--line); border-radius
   font: 12px/1.5 ui-monospace, Menlo, monospace; max-height: 420px; }
 .choice input { align-self: flex-start; margin: 0 0 4px; }
 .card ol { margin: 6px 0 0; padding-left: 20px; }
+.key-row { margin: 10px 0; } .key-row input { flex: 1 1 220px; max-width: 420px; } .key-row .hint { margin: 0; }
