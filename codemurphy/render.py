@@ -133,6 +133,12 @@ def _portuguese(language):
     return language.casefold().startswith(("pt", "portugu"))
 
 
+def nothing_eligible(report):
+    """True when the project's own path rules left every changed file out, so no model had anything to read."""
+    cov = report.get("coverage") or {}
+    return report.get("mode") != "static" and bool(cov.get("files")) and cov["files"] == cov.get("excluded_files")
+
+
 def notice_reasons(report, language="English", *, fallback=None):
     """Why a run ended without a review, from the facts in its report. `fallback` is the publisher's own reason."""
     pt = _portuguese(language)
@@ -142,8 +148,13 @@ def notice_reasons(report, language="English", *, fallback=None):
                 "(`review.max_changed_lines`). O modelo não foi chamado." if pt else
                 f"The PR changes {lines} lines in reviewable files, above the limit of {limit} "
                 "(`review.max_changed_lines`). The model was not called."]
-    reasons = []
     cov = report.get("coverage") or {}
+    if nothing_eligible(report):
+        return [f"Nenhum dos {cov['files']} arquivo(s) deste PR entra na revisão pelas regras `review.include` e "
+                "`review.exclude` do projeto. O modelo não foi chamado." if pt else
+                f"None of the {cov['files']} file(s) in this PR is covered by the project's `review.include` and "
+                "`review.exclude` rules. The model was not called."]
+    reasons = []
     done, total = cov.get("reviewed_lines", 0), cov.get("eligible_lines", 0)
     if done < total:
         reasons.append(f"Só {done} de {total} linhas alteradas couberam na revisão." if pt else
@@ -236,6 +247,8 @@ def markdown(report, *, summary=False, issues=None):
         rejected, filtered = primary.get("rejected", 0), primary.get("filtered", 0)
         if primary["failed_requests"]:
             lines.append("\nPrimary review incomplete: one or more model requests failed.")
+        elif nothing_eligible(report):
+            lines.append("\nPrimary reviewer not called: `review.include` and `review.exclude` leave out every changed file.")
         elif not primary["requests"]:
             lines.append("\nPrimary reviewer not called: no eligible batches.")
         elif not (primary["findings"] or rejected or filtered):

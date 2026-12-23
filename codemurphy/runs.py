@@ -59,6 +59,10 @@ CAUSES = tuple((re.compile(pattern, re.IGNORECASE), kind, title, cause) for patt
      "Linhas do PR ficaram fora da verificação: um arquivo grande demais, para o qual o GitHub não envia o patch "
      "(em geral um lockfile), ou um diff maior que os limites da revisão. Arquivo gerado entra em review.exclude, na "
      "configuração da branch base: mudar só no PR não tem efeito."),
+    (r"No reviewable files:", "scope", "Nenhum arquivo do PR entra na revisão",
+     "As regras review.include e review.exclude deixaram todos os arquivos alterados de fora, então o modelo não foi "
+     "chamado. Se eles devem ser revisados, inclua os caminhos em review.include, na configuração da branch base: mudar "
+     "só no PR não tem efeito."),
     (r"lost communication|runner has received a shutdown|no space left", "runner", "Falha no runner",
      "O runner caiu, ficou sem disco ou perdeu a conexão durante o job."),
 ))
