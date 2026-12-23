@@ -23,6 +23,7 @@ MAX_LINE_CHARS = 1000
 MAX_RESULT_CHARS = 24_000
 MAX_MATCHES = 100
 MAX_FILE_BYTES = 1_000_000
+MAX_CHANGED_FILES = 200
 MAX_CALLS_PER_TURN = 16
 MAX_IDLE_TURNS = 3
 _SEARCH_SECONDS = 10
@@ -119,7 +120,8 @@ class Repository:
         return tuple(sorted({path for path in paths if path and self.allowed(path)}))
 
     def _read_lines(self, path):
-        spec = f"{self.commit or ''}:{path}"
+        # Pin stage 0 when reading the index so a path like "0:.env" is never parsed as ":0:.env".
+        spec = f"{self.commit}:{path}" if self.commit else f":0:{path}"
         try:
             if git(self.root, "cat-file", "-t", spec, limit=100).strip() != b"blob":
                 raise ToolError(f"{path} is a directory. Use file_find to list files.")
@@ -142,10 +144,11 @@ class Repository:
 
     def changed_files(self, paths):
         """The rest of the change, so the reviewer knows what else it can ask about."""
-        return [{"path": patch.path, "added": sum(line.kind == "+" for line in patch.lines),
+        rows = [{"path": patch.path, "added": sum(line.kind == "+" for line in patch.lines),
                  "removed": sum(line.kind == "-" for line in patch.lines),
                  **({"previous_path": patch.previous_path} if patch.previous_path else {})}
                 for patch in self.patches.values() if patch.path not in paths]
+        return rows[:MAX_CHANGED_FILES]
 
 
 class Session:
@@ -229,10 +232,19 @@ class Session:
             head.append(f"Truncated: ask for start_line {end + 1} to continue.")
         return "\n".join(head + rows)
 
+    @staticmethod
+    def _pattern_has_parent_ref(pattern):
+        body = pattern
+        if body.startswith(":(") and ")" in body:
+            body = body.split(")", 1)[1]
+        elif body.startswith(":"):
+            body = body.lstrip(":!^/")
+        return ".." in body.replace("\\", "/").split("/")
+
     def code_search(self, args):
         text = self._text(args, "search_text")
         patterns = self._texts(args, "file_patterns", 20)
-        if any(".." in pattern.replace("\\", "/").split("/") for pattern in patterns):
+        if any(self._pattern_has_parent_ref(pattern) for pattern in patterns):
             raise ToolError("file_patterns cannot contain '..'.")
         regexp = args.get("use_perl_regexp") is True
         self._note("code_search", text)
@@ -265,8 +277,8 @@ class Session:
             rows.append(f"File: {path}")
             try:
                 lines = repository.lines(path)
-            except ToolError:
-                rows.append("(too large to show)")
+            except ToolError as exc:
+                rows.append(f"({exc})")
                 continue
             rows.extend(f"{n}|{_clip(lines[n - 1])}" for n in numbers if n <= len(lines))
         rows, cut = _bounded(rows)
@@ -275,7 +287,7 @@ class Session:
         return "\n".join(rows)
 
     def file_read_diff(self, args):
-        paths = self._texts(args, "path_array", 20)
+        paths = [path.removeprefix("./") for path in self._texts(args, "path_array", 20)]
         if not paths:
             raise ToolError("path_array needs at least one path.")
         rows = []
@@ -321,9 +333,12 @@ def converse(ask, data, submit, session, limits, *, stop_at=None):
     """
     messages = [{"role": "user", "content": data}]
     spent = idle = searches = turn = 0
+    def exhausted():
+        return (turn >= limits.rounds or spent >= limits.max_chars or idle >= MAX_IDLE_TURNS or
+                (stop_at is not None and time.perf_counter() >= stop_at))
+
     while True:
-        final = (turn >= limits.rounds or spent >= limits.max_chars or idle >= MAX_IDLE_TURNS or
-                 (stop_at is not None and time.perf_counter() >= stop_at))
+        final = exhausted()
         if final:
             messages.append({"role": "user", "content": FINAL})
         reply = ask(messages, (submit,) if final else (*TOOLS, submit))
@@ -339,7 +354,8 @@ def converse(ask, data, submit, session, limits, *, stop_at=None):
             messages.append({"role": "assistant", "message": reply.message})
         if not reply.tool_calls:
             idle += 1
-            messages.append({"role": "user", "content": NUDGE})
+            if not exhausted():
+                messages.append({"role": "user", "content": NUDGE})
             continue
         idle = 0
         for position, request in enumerate(reply.tool_calls):
@@ -351,7 +367,7 @@ def converse(ask, data, submit, session, limits, *, stop_at=None):
             messages.append({"role": "tool", "id": request.id, "content": result})
         if any(request.name == "code_search" for request in reply.tool_calls):
             searches += 1
-            if searches == 3:
+            if searches == 3 and not exhausted():
                 messages.append({"role": "user", "content": CHECKPOINT})
 
 
@@ -362,7 +378,7 @@ def _fetch_env(token):
         basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
         settings.append(("http.https://github.com/.extraheader", f"AUTHORIZATION: basic {basic}"))
     first = os.environ.get("GIT_CONFIG_COUNT", "")
-    first = int(first) if first.isdecimal() else 0
+    first = int(first) if first.isascii() and first.isdigit() else 0
     env = {"GIT_CONFIG_COUNT": str(first + len(settings)), "GIT_TERMINAL_PROMPT": "0"}
     for number, (key, value) in enumerate(settings, first):
         env[f"GIT_CONFIG_KEY_{number}"], env[f"GIT_CONFIG_VALUE_{number}"] = key, value

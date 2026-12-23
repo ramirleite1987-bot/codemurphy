@@ -75,16 +75,25 @@ def _anthropic_messages(messages):
         else:
             result.append({"role": role, "content": blocks})
     # Every turn repeats the conversation so far: mark its end so the next turn reads it from the prompt cache.
-    last = result[-1]["content"]
-    result[-1]["content"] = last[:-1] + [{**last[-1], "cache_control": {"type": "ephemeral"}}]
+    if result and result[-1]["content"]:
+        last = result[-1]["content"]
+        result[-1]["content"] = last[:-1] + [{**last[-1], "cache_control": {"type": "ephemeral"}}]
     return result
 
 
 def _openai_messages(messages):
-    rows = {"assistant": lambda item: {"role": "assistant", **item["message"]},
-            "tool": lambda item: {"role": "tool", "tool_call_id": item["id"], "content": item["content"]},
-            "user": lambda item: {"role": "user", "content": item["content"]}}
-    return [rows[item["role"]](item) for item in messages]
+    result = []
+    for item in messages:
+        role = item["role"]
+        if role == "assistant":
+            result.append({"role": "assistant", **item["message"]})
+        elif role == "tool":
+            result.append({"role": "tool", "tool_call_id": item["id"], "content": item["content"]})
+        elif result and result[-1]["role"] == "user":
+            result[-1] = {"role": "user", "content": result[-1]["content"] + "\n\n" + item["content"]}
+        else:
+            result.append({"role": "user", "content": item["content"]})
+    return result
 
 
 def _tool_calls(rows, anthropic):
@@ -92,7 +101,8 @@ def _tool_calls(rows, anthropic):
         calls = [(x["id"], x["name"], json.dumps(x["input"])) for x in rows if x.get("type") == "tool_use"]
     else:
         calls = [(x["id"], x["function"]["name"], x["function"].get("arguments") or "{}") for x in rows or ()]
-    if any(not isinstance(value, str) for call in calls for value in call):
+    if any(not isinstance(value, str) for call in calls for value in call) or any(
+            not call[0] or not call[1] for call in calls):
         raise TypeError
     return tuple(ToolCall(*call) for call in calls)
 
@@ -168,7 +178,8 @@ def call(model, system, data, timeout, *, schema=None, key=None, tools=None):
         if anthropic:
             content = "\n".join(c["text"] for c in result["content"] if c.get("type") == "text")
             base = _tokens(usage.get("input_tokens"))
-            cached = [_tokens(usage.get(k, 0)) for k in ("cache_creation_input_tokens", "cache_read_input_tokens")]
+            cached = [_tokens(0 if usage.get(k) is None else usage.get(k))
+                      for k in ("cache_creation_input_tokens", "cache_read_input_tokens")]
             in_tokens = base + sum(cached) if base is not None and None not in cached else None
             out_tokens = _tokens(usage.get("output_tokens"))
             reason = result.get("stop_reason")
@@ -187,7 +198,7 @@ def call(model, system, data, timeout, *, schema=None, key=None, tools=None):
         stop = ("output_limit" if reason in ("max_tokens", "length") else
                 "refused" if reason in ("refusal", "content_filter") else None)
         if stop:
-            content = ""
+            content, calls = "", ()
         resolved = result.get("model")
         if not isinstance(resolved, str) or not 0 < len(resolved) <= 180:
             resolved = None

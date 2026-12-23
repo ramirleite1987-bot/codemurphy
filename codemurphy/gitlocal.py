@@ -24,7 +24,12 @@ def git(root, *args, limit=16_000_000, timeout=None, env=None, codes=(0,)):
             if len(output) > limit:
                 p.kill()
                 raise GitError("Git output exceeds the limit; review a smaller change")
-            if p.wait(timeout=30) not in codes:
+            try:
+                status = p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                raise GitError(f"git {args[0]} timed out") from None
+            if status not in codes:
                 raise GitError(f"git {args[0]} failed; check the repository and refs")
             return output
         finally:

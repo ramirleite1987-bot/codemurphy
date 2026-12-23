@@ -392,12 +392,13 @@ class _Explorer:
         self.repository, self.limits, self.seconds = repository, limits, seconds
 
 
-def _request(model, system, data, config, provider, parse, schema, deadline=None, explorer=None):
+def _request(model, system, data, config, provider, parse, schema, deadline=None, explorer=None, *,
+             ref_prefix="repo"):
     """One answer from the model. `parse(content, refs)` gets the references read while exploring."""
     started = time.perf_counter()
     replies = []
     retried = False
-    session = Session(explorer.repository) if explorer else None
+    session = Session(explorer.repository, prefix=ref_prefix) if explorer else None
 
     def ask(system, data, tools=None):
         nonlocal retried
@@ -422,8 +423,12 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
 
     def explore():
         submit = {"name": SUBMIT, "description": "Submit the complete answer and finish.", "parameters": schema}
+        stop_at = started + explorer.seconds
+        if deadline is not None:
+            # Leave at least a third of the remaining deadline (and room for one request) for the final submission.
+            stop_at = min(stop_at, deadline - max(_MIN_REQUEST_SECONDS, (deadline - started) / 3))
         content = converse(lambda messages, tools: ask(system + GUIDE, messages, tools), data, submit, session,
-                           explorer.limits, stop_at=started + explorer.seconds)
+                           explorer.limits, stop_at=stop_at)
         return parse(content, session.refs)
 
     try:
@@ -432,10 +437,11 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
                 issues, rejected, filtered = explore()
             except ModelError as exc:
                 # A model or endpoint without tool support still gives the review it gave before.
-                if not (exc.status in _NO_TOOLS_STATUSES or exc.status is None and replies):
+                if not (exc.status in _NO_TOOLS_STATUSES or
+                        exc.status is None and replies and str(exc) != DEADLINE_ERROR):
                     raise
-                session.fallback = str(exc)
                 issues, rejected, filtered = parse(ask(system, data).content, {})
+                session.fallback = str(exc)
         else:
             issues, rejected, filtered = parse(ask(system, data).content, {})
         error = None
@@ -514,9 +520,11 @@ def _aggregate(model, results):
 def _review_batch(model, pack, config, provider, deadline=None, *, formal=False, explorer=None):
     system, data, by_location, refs, by_id = pack
     anchors = by_id if config.anchored_evidence else by_location
+    prefix = "explored" if any(key.startswith("repo:") for key in refs) else "repo"
     return _request(model, system, data, config, provider,
                     lambda content, read: _result(content, anchors, {**refs, **read}, config, model.id, formal=formal),
-                    _finding_schema(config, anchors) if model.json_schema or explorer else None, deadline, explorer)
+                    _finding_schema(config, anchors) if model.json_schema or explorer else None, deadline, explorer,
+                    ref_prefix=prefix)
 
 
 def _confirmation(content, candidates, *, anchored=False):

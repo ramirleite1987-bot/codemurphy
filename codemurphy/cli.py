@@ -104,7 +104,8 @@ def _local(args):
     report = run_review(config, files, refs, mode=args.mode, static_only=args.static_only,
                         source={"kind": "git", "repo": redact(root.name), "base": base, "head": head,
                                 "staged": args.staged}, warnings=warnings,
-                        repository=Repository(root, head, files, config, root.name) if config.explore else None)
+                        repository=Repository(root, head, files, config, root.name)
+                        if config.explore and not args.static_only else None)
     _emit(report, args)
     return _status(report, args.fail_on, report["models"], report["findings"])
 

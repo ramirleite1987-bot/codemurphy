@@ -11,12 +11,13 @@ from unittest.mock import patch
 from codemurphy import explore
 from codemurphy.cli import main
 from codemurphy.config import ConfigError, Explore, load_config
+from codemurphy.context import Reference
 from codemurphy.diff import from_unified
 from codemurphy.explore import CHECKPOINT, FINAL, NUDGE, SUBMIT, Repository, Session, converse, github_repository
 from codemurphy.gitlocal import GitError, snapshot
 from codemurphy.http import RequestError
 from codemurphy.providers import ModelError, Reply, ToolCall, call
-from codemurphy.review import config_fingerprint, run_review
+from codemurphy.review import DEADLINE_ERROR, config_fingerprint, run_review
 
 from test_github import HEAD, PREFIX, REPO, FakeGitHub, changed, pull
 
@@ -124,6 +125,8 @@ class ToolTests(Project):
         self.assertNotIn("src/cart.ts", text)
         self.assertTrue(self.tool("code_search", search_text="(", use_perl_regexp=True).startswith("Error: "))
         self.assertTrue(self.tool("code_search", search_text="x", file_patterns=["../x"]).startswith("Error: "))
+        for bad in (":(icase)../x", ":!../x", ":^../x"):
+            self.assertTrue(self.tool("code_search", search_text="x", file_patterns=[bad]).startswith("Error: "))
         # Text that looks like an option is still text.
         self.assertIn("No matches", self.tool("code_search", search_text="--open-files-in-pager=touch x"))
 
@@ -138,7 +141,7 @@ class ToolTests(Project):
         self.assertEqual(self.tool("file_find", query_name="src/"),
                          "src/cart.ts\nsrc/new.ts\nsrc/old.ts\nsrc/total.ts")
         self.assertEqual(self.tool("file_find", query_name=".env"), "No matching files.")
-        text = self.tool("file_read_diff", path_array=["src/cart.ts", "src/total.ts"])
+        text = self.tool("file_read_diff", path_array=["./src/cart.ts", "src/total.ts"])
         self.assertIn("==== src/cart.ts ====\n 1|import { total } from './total';\n+2|export const size", text)
         self.assertIn("==== src/total.ts ====\nNot part of this change.", text)
 
@@ -158,6 +161,17 @@ class ToolTests(Project):
         self.assertIn("total(c.items)", self.tool("file_read", Session(repository), file_path="src/cart.ts"))
         self.assertIn("src/cart.ts", self.tool("code_search", Session(repository), search_text="c.items"))
         self.assertIn("src/new.ts", self.tool("file_find", Session(repository), query_name="new"))
+        # Index stage notation (":0:.env") must never bypass sensitive or excluded path checks.
+        for bypass in ("0:.env", "0:dist/bundle.ts", "1:.env", "2:.env", "3:.env"):
+            with self.subTest(bypass=bypass):
+                session = Session(repository)
+                self.assertTrue(self.tool("file_read", session, file_path=bypass).startswith("Error: "))
+                self.assertEqual(session.refs, {})
+
+    def test_changed_files_listing_is_bounded(self):
+        repository = self.repository()
+        with patch.object(explore, "MAX_CHANGED_FILES", 1):
+            self.assertEqual(len(repository.changed_files(())), 1)
 
     def test_fetches_one_commit_without_a_checkout(self):
         config = self.config()
@@ -227,6 +241,12 @@ class ConversationTests(Project):
         self.assertEqual(seen[1][0][-1]["content"], NUDGE)
         _, seen = self.talk([use("code_search", search_text="total")] * 3 + [use(SUBMIT)])
         self.assertEqual([m["content"] for m in seen[3][0] if m["role"] == "user"], ["diff", CHECKPOINT])
+        # When the budget runs out right after idle turns or the third search, only FINAL is appended.
+        idle_reply = Reply("Thinking", 1, 1, message={"content": "Thinking"})
+        _, seen = self.talk([idle_reply] * 3 + [use(SUBMIT)])
+        self.assertEqual((seen[3][0][-2]["role"], seen[3][0][-1]["content"]), ("assistant", FINAL))
+        _, seen = self.talk([use("code_search", search_text="total")] * 3 + [use(SUBMIT)], Explore(rounds=3))
+        self.assertEqual([m["content"] for m in seen[3][0] if m["role"] == "user"], ["diff", FINAL])
 
     def test_an_answer_written_as_text_counts(self):
         self.assertEqual(self.talk([Reply('{"findings": []}', 1, 1)])[0], '{"findings": []}')
@@ -312,6 +332,37 @@ class ReviewTests(Project):
         self.assertEqual(report["models"]["m"]["errors"], ["HTTP 401"])
         self.assertEqual(len(self.seen), 1)
 
+    def test_failed_fallback_and_deadline_do_not_report_a_completed_fallback(self):
+        report = self.review(self.scripted(ModelError("HTTP 400", status=400), ModelError("HTTP 400", status=400)))
+        self.assertEqual(report["models"]["m"]["failed_requests"], 1)
+        self.assertEqual(report["models"]["m"]["exploration"]["fallbacks"], 0)
+        self.assertEqual(report["warnings"], [])
+        report = self.review(self.scripted(use("file_read", file_path="src/total.ts"), ModelError(DEADLINE_ERROR)))
+        self.assertEqual(report["models"]["m"]["failed_requests"], 1)
+        self.assertEqual(report["models"]["m"]["exploration"]["fallbacks"], 0)
+        self.assertEqual(len(self.seen), 2)
+
+    def test_deadline_caps_exploration_so_a_late_conversation_still_submits(self):
+        times = iter((0.0, 90.0))
+        # deadline = 100s, batch starts at 90s (10s left) -> stop_at is capped at 95s, leaving room to submit.
+        with patch("time.perf_counter", side_effect=lambda: next(times, 95.0)):
+            report = self.review(self.scripted(use(SUBMIT, findings=[])), review={"deadline": 100})
+        self.assertEqual(report["models"]["m"]["failed_requests"], 0)
+        self.assertEqual([t["name"] for t in self.seen[0][2]["tools"]], [SUBMIT])
+
+    def test_linked_repo_id_named_repo_does_not_collide_with_explored_citations(self):
+        linked = Reference("repo:1", "repo", self.base, "contract.md", "rule line")
+        cited = {**FINDING, "citations": [{"id": "repo:1", "line": 1, "quote": "rule line"},
+                                          {"id": "explored:1", "line": 1, "quote": "export function total(items) {"}]}
+        config = self.config()
+        report = run_review(config, self.files, refs=(linked,),
+                            provider=self.scripted(use("file_read", file_path="src/total.ts"),
+                                                   use(SUBMIT, findings=[cited])),
+                            repository=Repository(self.root, self.head, self.files, config, "shop"))
+        [finding] = report["findings"]
+        self.assertEqual([c["id"] for c in finding["citations"]], ["repo:1", "explored:1"])
+        self.assertEqual([c["path"] for c in finding["citations"]], ["contract.md", "src/total.ts"])
+
     def test_off_by_default(self):
         self.assertIsNone(load_config({}).explore)
         config = self.config(on=False)
@@ -377,9 +428,23 @@ class ProtocolTests(TestCase):
         self.assertEqual(sum("cache_control" in x for m in body["messages"] for x in m["content"]), 1)
 
     def test_malformed_tool_calls_are_a_provider_error(self):
-        for calls in ([{}], ["x"], [{"id": 1, "function": {"name": "a", "arguments": "{}"}}]):
+        for calls in ([{}], ["x"], [{"id": 1, "function": {"name": "a", "arguments": "{}"}}],
+                      [{"id": "", "function": {"name": "a", "arguments": "{}"}}],
+                      [{"id": "c1", "function": {"name": "", "arguments": "{}"}}]):
             with self.subTest(calls=calls), self.assertRaises(ModelError):
                 self.send("openai-compatible", {"choices": [{"message": {"tool_calls": calls}}]}, [])
+
+    def test_openai_merges_consecutive_user_messages_and_anthropic_handles_null_cache_usage(self):
+        _, body = self.send("openai-compatible", {"choices": [{"message": {"content": "{}"}}]},
+                            [{"role": "user", "content": "a"}, {"role": "user", "content": "b"}])
+        self.assertEqual(body["messages"], [{"role": "system", "content": "system"},
+                                            {"role": "user", "content": "a\n\nb"}])
+        reply, _ = self.send("anthropic", {
+            "content": [{"type": "tool_use", "id": "a", "name": "file_find", "input": {}}],
+            "stop_reason": "max_tokens",
+            "usage": {"input_tokens": 12, "output_tokens": 5, "cache_creation_input_tokens": None,
+                      "cache_read_input_tokens": None}}, [{"role": "user", "content": "diff"}])
+        self.assertEqual((reply.input_tokens, reply.stop_reason, reply.tool_calls), (12, "output_limit", ()))
 
     def test_the_status_reaches_the_caller(self):
         with patch("codemurphy.providers.json_request", side_effect=RequestError("HTTP 400", 400)), \
