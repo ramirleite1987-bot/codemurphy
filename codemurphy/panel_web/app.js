@@ -17,7 +17,7 @@ function el(tag, attrs = {}, ...children) {
     else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
     else if (value !== undefined && value !== null && value !== false) node.setAttribute(key, value === true ? "" : value);
   }
-  for (const child of children.flat()) {
+  for (const child of children.flat(Infinity)) {
     if (child !== null && child !== undefined) node.append(child instanceof Node ? child : String(child));
   }
   return node;
@@ -40,6 +40,22 @@ async function api(path, body) {
   return data;
 }
 
+function empty(...content) {
+  return el("p", { class: "empty" }, content);
+}
+
+function kpis(cards) {
+  return el("div", { class: "kpis" }, cards.map(([label, value, kind]) =>
+    el("div", { class: "kpi" + (kind ? " " + kind : "") }, el("span", {}, label), el("b", {}, value))));
+}
+
+// The period and repository chosen at the top apply to Visão geral, Execuções and Erros.
+function period() {
+  const params = new URLSearchParams({ days: $("m-days").value });
+  if ($("m-repo").value) params.set("repo", $("m-repo").value);
+  return params;
+}
+
 // --- Metrics --------------------------------------------------------------------------------
 
 const fmt = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
@@ -49,103 +65,52 @@ function number(value, suffix = "") {
   return value === null || value === undefined || value === "" ? "—" : fmt.format(Number(value)) + suffix;
 }
 
-const publication = new Map([
-  ["APPROVE", "Aprovado"], ["REQUEST_CHANGES", "Alterações solicitadas"],
-  ["posted", "Publicada"], ["already-posted", "Já publicada"], ["withheld", "Suspensa"],
-  ["skipped", "Ignorada"], ["failed", "Falhou"], ["none", "Sem publicação"],
-]);
-
-function cellText(column, value) {
-  if (value == null) return "—";
-  if (column === "publication") return publication.get(value) || value;
-  if (column === "timestamp") return String(value).replace("T", " ");
-  return String(value).slice(0, 40);
-}
-
 function table(result, labels = {}) {
-  if (!result || !result.rows.length) return el("p", { class: "status" }, "Sem dados no período.");
+  if (!result || !result.rows.length) return empty("Sem dados no período.");
   const numeric = result.columns.map((_, i) => result.rows.every((row) => row[i] === null || typeof row[i] === "number"));
   return el("div", { class: "scroll" }, el("table", {},
     el("thead", {}, el("tr", {}, result.columns.map((c, i) => el("th", { class: numeric[i] ? "num" : "" }, labels[c] || c)))),
     el("tbody", {}, result.rows.map((row) => el("tr", {}, row.map((cell, i) => el("td", { class: numeric[i] ? "num" : "" },
-      numeric[i] ? number(cell) : cellText(result.columns[i], cell))))))));
-}
-
-function chart(result) {
-  const box = $("daily-chart");
-  box.replaceChildren();
-  if (!result || !result.rows.length) { box.append(el("p", { class: "status" }, "Sem dados no período.")); return; }
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  const rows = result.rows;
-  const max = Math.max(1, ...rows.map((r) => Number(r[1]) || 0));
-  const width = 1000, height = 180, pad = 18, step = width / rows.length;
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "Revisões por dia");
-  rows.forEach((row, i) => {
-    const h = ((Number(row[1]) || 0) / max) * (height - pad * 2);
-    const rect = document.createElementNS(ns, "rect");
-    rect.setAttribute("class", "bar");
-    rect.setAttribute("x", i * step + step * 0.15);
-    rect.setAttribute("y", height - pad - h);
-    rect.setAttribute("width", step * 0.7);
-    rect.setAttribute("height", h);
-    const title = document.createElementNS(ns, "title");
-    title.textContent = `${row[0]}: ${row[1]} revisões, ${number(row[2])} s em média, ${usd.format(row[3] || 0)}`;
-    rect.append(title);
-    svg.append(rect);
-    if (rows.length <= 31 || i % Math.ceil(rows.length / 15) === 0) {
-      const label = document.createElementNS(ns, "text");
-      label.setAttribute("x", i * step + step / 2);
-      label.setAttribute("y", height - 4);
-      label.setAttribute("text-anchor", "middle");
-      label.textContent = String(row[0]).slice(5);
-      svg.append(label);
-    }
-  });
-  box.append(svg);
+      numeric[i] ? number(cell) : cell == null ? "—" : String(cell).slice(0, 60))))))));
 }
 
 let metricsRequest = 0;
 async function loadMetrics() {
+  const request = ++metricsRequest;
+  $("kpis").replaceChildren();
+  $("models-table").replaceChildren();
   if (!state.info.metrics) {
-    status("m-status", "PostHog não configurado no painel: defina posthog.project_id e a credencial posthog-key.", "error");
+    status("m-status", "");
+    $("kpis").replaceChildren(empty("O PostHog não está configurado neste painel (posthog.project_id e a credencial posthog-key)."));
     return;
   }
   status("m-status", "Carregando…");
-  const request = ++metricsRequest;
-  for (const id of ["kpis", "daily-chart", "models-table", "recent-table"]) $(id).replaceChildren();
-  const params = new URLSearchParams({ days: $("m-days").value });
-  if ($("m-repo").value) params.set("repo", $("m-repo").value);
   try {
-    const data = await api("/api/metrics?" + params);
+    const data = await api("/api/metrics?" + period());
     if (request !== metricsRequest) return;
     const [s] = data.summary.rows;
     const col = (name) => (s ? s[data.summary.columns.indexOf(name)] : null);
+    status("m-status", "");
+    if (!(col("runs") > 0)) {
+      $("kpis").replaceChildren(empty("Nenhuma métrica chegou ao PostHog no período. O histórico acima vem do GitHub; custo, "
+        + "tokens e achados aparecem quando o workflow do repositório recebe posthog-api-key (aba Instalar)."));
+      return;
+    }
     const confirmed = col("checked") > 0 && col("confirmed") != null
       ? `${number(col("confirmed"))} / ${number(col("checked"))}` : "—";
-    const cards = col("runs") > 0 ? [
+    $("kpis").replaceChildren(kpis([
       ["Revisões", number(col("runs"))], ["Incompletas", number(col("incomplete_pct"), "%")],
       ["Linhas preparadas", number(col("prepared_pct"), "%")], ["Achados", number(col("findings"))],
       ["Confirmados / verificados", confirmed],
       ["Duração p50", number(col("p50_seconds"), " s")], ["Duração p90", number(col("p90_seconds"), " s")],
       ["Duração p95", number(col("p95_seconds"), " s")], ["Tokens", number(col("tokens"))],
       ["Custo estimado", col("usd") == null ? "—" : usd.format(col("usd"))],
-    ] : [];
-    $("kpis").replaceChildren(...cards.map(([label, value]) =>
-      el("div", { class: "kpi" }, el("b", {}, value), el("span", {}, label))));
-    chart(data.daily);
-    $("models-table").replaceChildren(table(data.models, { model: "Modelo", role: "Função", runs: "Execuções",
-      failure_pct: "Falhas %", p50_seconds: "p50 s", p90_seconds: "p90 s", p95_seconds: "p95 s",
+    ]));
+    $("models-table").replaceChildren(el("h3", {}, "Por modelo"), table(data.models, { model: "Modelo", role: "Função",
+      runs: "Execuções", failure_pct: "Falhas %", p50_seconds: "p50 s", p90_seconds: "p90 s", p95_seconds: "p95 s",
       input_tokens: "Tokens entrada", output_tokens: "Tokens saída", usd: "USD", findings: "Achados" }));
-    $("recent-table").replaceChildren(table(data.recent, { timestamp: "Data", repo: "Repositório", pr: "PR",
-      publication: "Publicação", model: "Modelo", incremental: "Incremental", seconds: "s", batches: "Lotes",
-      usd: "USD", findings: "Achados", outcome: "Resultado" }));
-    status("m-status", `Atualizado às ${new Date().toLocaleTimeString("pt-BR")}.`);
   } catch (error) {
-    if (request !== metricsRequest) return;
-    status("m-status", error.message, "error");
+    if (request === metricsRequest) status("m-status", error.message, "error");
   }
 }
 
@@ -652,6 +617,7 @@ async function runInstall() {
     if (![...$("c-repo").options].some((o) => o.value === wiz.repo)) {
       $("c-repo").append(el("option", { value: wiz.repo }, wiz.repo));
       $("m-repo").append(el("option", { value: wiz.repo }, wiz.repo));
+      $("e-repo").append(el("option", { value: wiz.repo }, wiz.repo));
     }
     status("w-status", "Pronto.", "ok");
   } catch (error) {
@@ -709,40 +675,56 @@ function bindWizard() {
 
 // --- Start ----------------------------------------------------------------------------------
 
+const TABS = ["overview", "runs", "errors", "evaluate", "models", "install"];
+
 function showTab(name) {
-  for (const button of document.querySelectorAll("nav button")) button.classList.toggle("active", button.dataset.tab === name);
-  $("tab-metrics").hidden = name !== "metrics";
-  $("tab-models").hidden = name !== "models";
-  $("tab-install").hidden = name !== "install";
+  if (!TABS.includes(name)) name = "overview";
+  for (const button of document.querySelectorAll("nav button")) {
+    const active = button.dataset.tab === name;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
+  }
+  for (const tab of TABS) $(`tab-${tab}`).hidden = tab !== name;
+  $("filters").hidden = !["overview", "runs", "errors"].includes(name);
+  if (location.hash.slice(1) !== name) history.replaceState(null, "", "#" + name);
   if (name === "models" && !state.config) loadConfig();
   if (name === "install") loadWizard();
+  if (name === "evaluate") loadJudges();
+}
+
+function refresh() {
+  loadActivity();
+  loadMetrics();
 }
 
 async function start() {
   try {
     state.info = await api("/api/state");
   } catch (error) {
-    status("m-status", error.message, "error");
+    status("a-status", error.message, "error");
     return;
   }
+  $("version").textContent = "v" + state.info.version;
   for (const repo of state.info.repos) {
-    $("m-repo").append(el("option", { value: repo }, repo));
-    $("c-repo").append(el("option", { value: repo }, repo));
+    for (const id of ["m-repo", "c-repo", "e-repo"]) $(id).append(el("option", { value: repo }, repo));
   }
   if (state.info.dashboard_url) {
     $("dashboard-link").href = state.info.dashboard_url;
     $("dashboard-link").hidden = false;
   }
   for (const button of document.querySelectorAll("nav button")) button.addEventListener("click", () => showTab(button.dataset.tab));
-  $("m-refresh").addEventListener("click", loadMetrics);
-  $("m-days").addEventListener("change", loadMetrics);
-  $("m-repo").addEventListener("change", loadMetrics);
+  window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+  $("m-refresh").addEventListener("click", refresh);
+  $("m-days").addEventListener("change", refresh);
+  $("m-repo").addEventListener("change", refresh);
   $("c-repo").addEventListener("change", () => loadConfig());
   $("c-reload").addEventListener("click", () => loadConfig());
   bindReviewFields();
   bindWizard();
+  bindActivity();
   if (!state.info.github) status("c-status", "O painel não tem token do GitHub: a edição de modelos fica indisponível.", "error");
-  loadMetrics();
+  showTab(location.hash.slice(1));
+  refresh();
 }
 
 document.addEventListener("DOMContentLoaded", start);

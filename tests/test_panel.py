@@ -10,7 +10,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from codemurphy import panel
+from codemurphy import panel, runs
 from codemurphy.config import ConfigError
 from codemurphy.http import RequestError
 from http.server import ThreadingHTTPServer
@@ -224,11 +224,12 @@ class MetricsTests(unittest.TestCase):
         for prop in ("verification_checked", "verification_confirmed"):
             self.assertIn(f"sumIf(toFloat(properties.{prop})", summary)
         self.assertEqual(summary.count("toFloat(properties.failed_requests) = 0"), 2)
-        self.assertIn("coalesce(properties.review_verdict, properties.publication) AS publication", queries["recent"])
+        recent = runs.telemetry_queries("true")["runs"]
+        self.assertIn("coalesce(properties.review_verdict, properties.publication) AS publication", recent)
 
     def test_queries_are_bounded_and_filtered(self):
         queries = panel.metric_queries(30, REPO)
-        self.assertEqual(set(queries), {"summary", "daily", "models", "recent"})
+        self.assertEqual(set(queries), {"summary", "models"})
         for sql in queries.values():
             self.assertIn("INTERVAL 30 DAY", sql)
             self.assertIn(f"properties.repo = '{REPO}'", sql)
@@ -244,7 +245,7 @@ class MetricsTests(unittest.TestCase):
         result = panel.read_metrics({"host": "https://eu.posthog.com", "project_id": 9}, "phx_x", 7, request=request)
         self.assertTrue(result["configured"])
         self.assertEqual(result["summary"], {"columns": ["runs"], "rows": [[3]]})
-        self.assertEqual(len(seen), 4)
+        self.assertEqual(len(seen), 2)
         url, kwargs = seen[0]
         self.assertEqual(url, "https://eu.posthog.com/api/projects/9/query/")
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer phx_x")
@@ -291,7 +292,7 @@ class HTTPTests(unittest.TestCase):
             self.assertIn(b"CodeMurphy", raw)
             self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
             self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
-            for asset in ("/app.js", "/app.css"):
+            for asset in ("/app.js", "/assistants.js", "/activity.js", "/logo.svg", "/app.css"):
                 self.assertEqual(self.call(port, "GET", asset)[0], 200)
             status, _, raw = self.call(port, "GET", "/api/state")
             state = json.loads(raw)

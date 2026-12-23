@@ -1,10 +1,16 @@
 # Painel do CodeMurphy
 
-`codemurphy panel --config panel.json` serve um painel privado com três abas:
+`codemurphy panel --config panel.json` serve um painel privado com seis seções:
 
-- **Métricas**: revisões, duração p50/p90/p95, custo, tokens, cobertura,
-  achados, confirmações, taxa de incompletas e publicações recentes. Os
-  números vêm do PostHog (telemetria opt-in, veja [telemetria](telemetry.md)).
+- **Visão geral**: saúde das execuções por dia, erros que precisam de atenção e,
+  com o PostHog, duração p50/p90/p95, custo, tokens, cobertura, achados e
+  confirmações (telemetria opt-in, veja [telemetria](telemetry.md)).
+- **Execuções**: histórico das execuções do workflow `codemurphy.yml` de cada
+  repositório, lido do GitHub Actions. Veja [execuções e erros](#execuções-e-erros).
+- **Erros**: falhas agrupadas por repositório e causa, cada uma com um prompt
+  pronto para abrir na sua ferramenta de código.
+- **Avaliar**: uma IA à sua escolha julga as respostas do CodeMurphy em um PR.
+  Veja [avaliação avulsa](#avaliação-avulsa).
 - **Modelos**: edita o `.codemurphy.json` de cada repositório permitido,
   incluindo a seção **Execução** (`workflow`): revisão com modelo ligada ou
   desligada e onde os jobs rodam (GitHub, VPS ou a vaga da VPS dedicada à
@@ -52,6 +58,46 @@ Escolha o repositório e o período para acompanhar o mesmo projeto ao longo do 
 - **Publicação** mostra o veredito quando a telemetria registrou uma aprovação
   ou um pedido de alterações. As demais linhas mostram o estado da publicação.
 
+## Execuções e erros
+
+O histórico vem do GitHub Actions, então inclui as execuções que falharam antes
+de enviar telemetria. Cada repositório mostra até 100 execuções no período. Com
+o PostHog, a lista ganha modelo, custo e achados, e os erros de modelo que o
+workflow tolerou também aparecem. **Detalhes** mostra jobs, mensagens e, enquanto
+o relatório existir como artifact (7 dias no workflow padrão), os achados.
+
+Em **Erros**, o painel lê as mensagens das 40 execuções concluídas mais recentes.
+"Falhou na última execução" significa que o erro apareceu na execução concluída
+mais recente do repositório. A causa provável é uma hipótese a partir da
+mensagem; o prompt pede que a ferramenta confirme nos logs.
+
+| Ferramenta | O que o botão faz |
+| --- | --- |
+| Claude Code, Claude Desktop, Codex, Cursor | Abre pelo link do próprio app com o prompt preenchido; nada é enviado sem você confirmar |
+| Gemini CLI, Antigravity CLI, OpenCode | Copia o comando de terminal com o prompt, porque o painel não tem um link documentado que leve o prompt até elas |
+
+Uma página não consegue detectar programas instalados: escolha os seus em
+**Minhas ferramentas**. O Claude Code só registra o link depois de ter sido usado
+uma vez no computador, e abre no clone que ele já conhece do repositório.
+
+## Avaliação avulsa
+
+Escolha o PR (ou **Avaliar respostas** em uma execução, ou cole um texto) e a IA.
+O avaliador recebe os achados e o diff, sem arquivos de caminho sensível e com
+credenciais mascaradas, e responde por achado: correto, parcial, errado ou não
+verificável, utilidade de 0 a 5 e se a severidade está adequada. Também aponta o
+que pode ter faltado. Os achados vêm do relatório da execução ou, sem ele, dos
+comentários publicados no PR.
+
+A nota de 0 a 100 é calculada pelo painel, não pela IA: 60% acerto e 40%
+utilidade, na média dos achados verificáveis. Omissões não entram na nota. É a
+opinião de um modelo; para medir precisão use [casos rotulados](benchmark.md).
+
+O diff vai para o provedor escolhido e a chamada é cobrada na conta da chave. A
+chave vem das credenciais do painel ou é digitada só para aquela avaliação, sem
+ser guardada. Os resultados ficam no navegador (os 20 últimos). Sem chave, o
+painel abre a sua ferramenta com um prompt equivalente.
+
 ## Configuração
 
 ```json
@@ -81,13 +127,14 @@ Credenciais (nunca chegam à página), lidas de credenciais do systemd
 
 | Credencial systemd | Variável | Para quê |
 | --- | --- | --- |
-| `github-token` | `CODEMURPHY_PANEL_GITHUB_TOKEN` | Token fine-grained com *Contents* e *Pull requests* de leitura e escrita nos repositórios da lista. Opcional: *Secrets* só de leitura, para mostrar se as chaves estão cadastradas |
+| `github-token` | `CODEMURPHY_PANEL_GITHUB_TOKEN` | Token fine-grained com *Contents* e *Pull requests* de leitura e escrita nos repositórios da lista. *Actions* e *Checks* só de leitura, para o histórico e os erros. Opcional: *Secrets* só de leitura, para mostrar se as chaves estão cadastradas |
 | `posthog-key` | `POSTHOG_PERSONAL_API_KEY` | Personal API key do PostHog com `query:read` |
 | `app-private-key` | `CODEMURPHY_APP_PRIVATE_KEY` | Opcional: PEM do GitHub App, que o assistente grava como segredo em cada repositório instalado |
+| `openai-api-key`, `anthropic-api-key`, `openrouter-api-key`, `cline-api-key` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `CLINE_API_KEY` | Opcionais: chaves da avaliação avulsa |
 | `posthog-project-key` | `CODEMURPHY_POSTHOG_KEY` | Opcional: project API key (`phc_…`) que o assistente grava como `POSTHOG_PROJECT_KEY` |
 
-Sem o token do GitHub, a aba Modelos fica indisponível; sem o PostHog, a aba
-Métricas avisa que não está configurada.
+Sem o token do GitHub, só as métricas do PostHog aparecem; sem o PostHog, o
+histórico e os erros continuam disponíveis, sem custo e achados.
 
 ## Execução sem variáveis do repositório
 

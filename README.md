@@ -306,7 +306,9 @@ severidade, revisão incremental). Código, caminhos, prompts e textos dos
 achados nunca são enviados. `codemurphy posthog-dashboard` cria o dashboard
 de análise. Veja [telemetria](docs/telemetry.md).
 
-`codemurphy panel` serve um painel privado com essas métricas e com um editor
+`codemurphy panel` serve um painel privado com o histórico de execuções, os
+erros com um prompt de correção para abrir no Claude Code, Codex, Cursor, Gemini
+ou OpenCode, a avaliação avulsa das respostas por IA, essas métricas e um editor
 de modelos que abre PRs no `.codemurphy.json`. A aba Instalar coloca o
 CodeMurphy em outro repositório com um PR (workflow fixado por SHA e
 `.codemurphy.json`) e grava os secrets. Veja [painel](docs/panel.md).

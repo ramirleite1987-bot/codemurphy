@@ -1,9 +1,11 @@
-"""Private web panel: review metrics from PostHog and model settings changed through pull requests.
+"""Private web panel: run history, errors and metrics, ad hoc evaluations, and settings changed by pull request.
 
 `codemurphy panel --config panel.json` serves a small page on the loopback address. It is made
 to sit behind a private network (for example `tailscale serve`), never on the public internet.
 
 * Metrics come from PostHog (HogQL queries with a personal API key), read on the server.
+* Run history and errors come from GitHub Actions (runs.py); an evaluation asks a model chosen by the operator to
+  judge the findings CodeMurphy reported on one PR (evaluator.py).
 * The model settings of each allowed repository are read from its default branch. A change is
   validated with the same rules the GitHub Action applies to a base-branch config and then
   proposed as a pull request on `.codemurphy.json`; it only takes effect once it is merged.
@@ -21,14 +23,18 @@ import re
 import sys
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import __version__, installer
+from . import __version__, evaluator, installer, runs
 from .config import BASE_CONFIG_KEY_ENVS, REPO, RUNNERS, ConfigError, load_config, repo_name, safe_path
 from .http import RequestError, json_request
+from .panel_api import GitHubClient, PanelError
 from .redact import redact
 
 WEB_DIR = Path(__file__).with_name("panel_web")
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/assistants.js": ("assistants.js", "text/javascript; charset=utf-8"),
+          "/activity.js": ("activity.js", "text/javascript; charset=utf-8"),
+          "/logo.svg": ("logo.svg", "image/svg+xml"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -39,13 +45,6 @@ SECURITY_HEADERS = {
 CSRF_HEADER = "X-CodeMurphy-Panel"
 BRANCH_PREFIX = "codemurphy-panel/"
 MAX_BODY = 200_000
-GITHUB_API = "https://api.github.com"
-
-
-class PanelError(Exception):
-    def __init__(self, message, status=HTTPStatus.BAD_REQUEST):
-        super().__init__(message)
-        self.status = status
 
 
 # --- Settings -----------------------------------------------------------------------------------
@@ -134,28 +133,6 @@ def validate_config(value):
         raise PanelError("Each model must use a credential variable the Action exposes: " +
                          ", ".join(sorted(k for k in BASE_CONFIG_KEY_ENVS if k)))
     return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
-
-
-class GitHubClient:
-    def __init__(self, token, request=None):
-        self.token = token
-        self.request = request or json_request
-
-    def call(self, path, method="GET", body=None):
-        if not self.token:
-            raise PanelError("The panel has no GitHub token", HTTPStatus.SERVICE_UNAVAILABLE)
-        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
-                   "Authorization": f"Bearer {self.token}", "User-Agent": "codemurphy-panel"}
-        if body is not None:
-            headers["Content-Type"] = "application/json"
-        try:
-            return self.request(GITHUB_API + path, method=method, headers=headers, body=body, timeout=20,
-                                limit=4_000_000)
-        except RequestError as exc:
-            if exc.status == 404:
-                raise PanelError("Not found on GitHub (check the token's repository access)",
-                                 HTTPStatus.NOT_FOUND) from None
-            raise PanelError(f"GitHub {exc}", HTTPStatus.BAD_GATEWAY) from None
 
 
 def _contents_path(repo, path):
@@ -250,7 +227,7 @@ def propose_change(github, repo, path, config, summary="", now=None):
 
 # --- Metrics ------------------------------------------------------------------------------------
 
-def metric_queries(days, repo=None):
+def event_filter(days, repo=None):
     if type(days) is not int or not 1 <= days <= 90:
         raise PanelError("days must be from 1 to 90")
     if repo is not None and not REPO.fullmatch(repo):
@@ -258,6 +235,11 @@ def metric_queries(days, repo=None):
     where = f"timestamp > now() - INTERVAL {days} DAY"
     if repo:
         where += f" AND properties.repo = '{repo}'"
+    return where
+
+
+def metric_queries(days, repo=None):
+    where = event_filter(days, repo)
     review = f"event = 'codemurphy review' AND {where}"
     model = f"event = 'codemurphy model run' AND {where}"
     # A failed verifier can report checked candidates without any verdict.
@@ -277,10 +259,6 @@ def metric_queries(days, repo=None):
             sumIf(toFloat(properties.verification_checked), {verified}) AS checked,
             sumIf(toFloat(properties.verification_confirmed), {verified}) AS confirmed
             FROM events WHERE {review}""",
-        "daily": f"""SELECT toDate(timestamp) AS day, count() AS runs,
-            round(avg(toFloat(properties.duration_ms)) / 1000, 1) AS avg_seconds,
-            round(sum(toFloat(properties.estimated_usd)), 4) AS usd
-            FROM events WHERE {review} GROUP BY day ORDER BY day""",
         "models": f"""SELECT properties.model AS model, properties.role AS role, count() AS runs,
             round(100 * sum(toFloat(properties.failed_requests)) / nullIf(sum(toFloat(properties.requests)), 0), 1)
                 AS failure_pct,
@@ -290,16 +268,10 @@ def metric_queries(days, repo=None):
             sum(toFloat(properties.input_tokens)) AS input_tokens, sum(toFloat(properties.output_tokens)) AS output_tokens,
             round(sum(toFloat(properties.estimated_usd)), 4) AS usd, sum(toFloat(properties.findings)) AS findings
             FROM events WHERE {model} GROUP BY model, role ORDER BY usd DESC LIMIT 50""",
-        "recent": f"""SELECT timestamp, properties.repo AS repo, properties.pr AS pr,
-            coalesce(properties.review_verdict, properties.publication) AS publication,
-            properties.primary_model AS model, properties.incremental_mode AS incremental,
-            round(toFloat(properties.duration_ms) / 1000, 1) AS seconds, properties.batches AS batches,
-            properties.estimated_usd AS usd, properties.findings_total AS findings, properties.outcome AS outcome
-            FROM events WHERE {review} ORDER BY timestamp DESC LIMIT 50""",
     }
 
 
-def read_metrics(posthog, token, days, repo=None, request=None):
+def read_metrics(posthog, token, days, repo=None, request=None, queries=None):
     if not posthog or not token:
         return {"configured": False}
     request = request or json_request
@@ -307,7 +279,7 @@ def read_metrics(posthog, token, days, repo=None, request=None):
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
                "User-Agent": "codemurphy-panel"}
     result = {"configured": True, "days": days, "repo": repo}
-    for name, sql in metric_queries(days, repo).items():
+    for name, sql in (queries or metric_queries(days, repo)).items():
         try:
             reply = request(url, method="POST", headers=headers, body={"query": {"kind": "HogQLQuery", "query": sql}},
                             timeout=30, limit=4_000_000)
@@ -320,7 +292,8 @@ def read_metrics(posthog, token, days, repo=None, request=None):
 # --- HTTP ---------------------------------------------------------------------------------------
 
 class Panel:
-    def __init__(self, settings, github=None, posthog_token=None, metrics_request=None, install_secrets=None):
+    def __init__(self, settings, github=None, posthog_token=None, metrics_request=None, install_secrets=None,
+                 judge_keys=None, judge=None):
         self.settings = settings
         self.github = github or GitHubClient(_secret("github-token", "CODEMURPHY_PANEL_GITHUB_TOKEN"))
         self.posthog_token = posthog_token if posthog_token is not None else _secret(
@@ -331,10 +304,20 @@ class Panel:
             install_secrets = {installer.APP_SECRET: _secret("app-private-key", "CODEMURPHY_APP_PRIVATE_KEY"),
                                installer.POSTHOG_SECRET: _secret("posthog-project-key", "CODEMURPHY_POSTHOG_KEY")}
         self.install_secrets = {k: v for k, v in install_secrets.items() if v}
+        # Provider keys for ad hoc evaluations; like the others, they never reach the page.
+        if judge_keys is None:
+            judge_keys = {env: _secret(env.lower().replace("_", "-"), env) for env, _ in installer.PROVIDERS.values()}
+        self.evaluator = evaluator.Evaluator(self.github, {k: v for k, v in judge_keys.items() if v}, provider=judge,
+                                             bot=self.app_slug + "[bot]")
+        self.inspect = runs.Inspector(self.github)
 
     @property
     def install_settings(self):
         return self.settings.get("install") or installer.load_install_settings(None)
+
+    @property
+    def app_slug(self):
+        return (self.install_settings["app"] or {}).get("slug") or "codemurphy"
 
     def install_repo(self, value):
         """A repository the wizard may install on: any the token can push to, within install.owners when set."""
@@ -351,7 +334,7 @@ class Panel:
                             for k, v in installer.PRESETS.items()},
                 "providers": {k: v[0] for k, v in installer.PROVIDERS.items()},
                 "runners": list(RUNNERS), "owners": self.install_settings["owners"],
-                "app_slug": app.get("slug") or "codemurphy",
+                "app_slug": self.app_slug,
                 "panel_has": {"app_private_key": installer.APP_SECRET in self.install_secrets,
                               "app_client_id": bool(app.get("client_id")),
                               "posthog_project_key": installer.POSTHOG_SECRET in self.install_secrets},
@@ -375,9 +358,8 @@ class Panel:
             if path == "/api/install/preview":
                 meta = self.github.call(f"/repos/{opts['repo']}")
                 branch = meta["default_branch"]
-                slug = (self.install_settings["app"] or {}).get("slug") or "codemurphy"
                 return {"release": release, "branch": branch,
-                        "workflow": installer.render_workflow(opts, release, branch, slug,
+                        "workflow": installer.render_workflow(opts, release, branch, self.app_slug,
                                                               public=not meta.get("private", True)),
                         "config": json.dumps(installer.build_config(opts), indent=2, ensure_ascii=False) + "\n"}
             return installer.install(self.github, opts, release, app=self.install_settings["app"],
@@ -409,6 +391,47 @@ class Panel:
     def config_path(self, repo):
         return self.settings["config_paths"].get(repo, self.settings["config_path"])
 
+    def period(self, query):
+        """The validated days and repository of a request; no repository means all of them."""
+        try:
+            days = int((query.get("days") or ["30"])[0])
+        except ValueError:
+            raise PanelError("days must be a number") from None
+        repo = (query.get("repo") or [""])[0] or None
+        if repo:
+            self.repo(repo)
+        event_filter(days, repo)
+        return days, repo
+
+    def telemetry(self, days, repo, *names):
+        """The named run queries, and why PostHog could not answer. GitHub data is shown either way."""
+        queries = {k: v for k, v in runs.telemetry_queries(event_filter(days, repo)).items() if k in names}
+        try:
+            return read_metrics(self.settings["posthog"], self.posthog_token, days, repo, self.metrics_request,
+                                queries), None
+        except PanelError as exc:
+            return {}, str(exc)
+
+    def activity(self, path, query):
+        days, repo = self.period(query)
+        repos = [repo] if repo else self.settings["repos"]
+        if path == "/api/runs":
+            telemetry, warning = self.telemetry(days, repo, "runs")
+            return {**runs.list_runs(self.github, repos, days, telemetry.get("runs")), "telemetry_error": warning}
+        telemetry, warning = self.telemetry(days, repo, "errors")
+        history = runs.list_runs(self.github, repos, days)
+        return {**runs.group_errors(self.github, self.inspect, history, telemetry.get("errors"), self.config_path),
+                "telemetry_error": warning}
+
+    def run_detail(self, query):
+        repo = self.repo((query.get("repo") or [""])[0])
+        run_id = (query.get("id") or [""])[0]
+        if not re.fullmatch(r"[0-9]{1,18}", run_id):
+            raise PanelError("Invalid run id")
+        run = runs.read_run(self.github, repo, run_id)
+        report = self.evaluator.report(repo, run_id)
+        return {"run": run, **self.inspect(run), "report": evaluator.summary(report) if report else None}
+
     def get(self, path, query):
         if path == "/api/state":
             return {"version": __version__, "repos": self.settings["repos"], "runners": list(RUNNERS),
@@ -435,14 +458,14 @@ class Panel:
             data["secrets"] = secret_status(self.github, repo, data["config"])
             data["identity"] = app_identity(self.github, repo)
             return data
+        if path in ("/api/runs", "/api/errors"):
+            return self.activity(path, query)
+        if path == "/api/run":
+            return self.run_detail(query)
+        if path == "/api/evaluate/options":
+            return self.evaluator.options()
         if path == "/api/metrics":
-            try:
-                days = int((query.get("days") or ["30"])[0])
-            except ValueError:
-                raise PanelError("days must be a number") from None
-            repo = (query.get("repo") or [""])[0] or None
-            if repo:
-                self.repo(repo)
+            days, repo = self.period(query)
             return read_metrics(self.settings["posthog"], self.posthog_token, days, repo, self.metrics_request)
         raise PanelError("Not found", HTTPStatus.NOT_FOUND)
 
@@ -454,6 +477,11 @@ class Panel:
             repo = self.repo(body.get("repo"))
             return propose_change(self.github, repo, self.config_path(repo),
                                   body.get("config"), body.get("summary", ""))
+        if path == "/api/evaluate":
+            target = evaluator.target(body.get("target"))
+            if target["repo"]:
+                self.repo(target["repo"])
+            return self.evaluator.run(target, body.get("judge"), body.get("focus"))
         if path in ("/api/install", "/api/install/preview"):
             return self.install_post(path, body)
         raise PanelError("Not found", HTTPStatus.NOT_FOUND)
