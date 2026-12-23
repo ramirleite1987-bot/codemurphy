@@ -23,12 +23,12 @@ SECRET = '@@ -0,0 +1 @@\n+CLIENT_SECRET = "synthetic_credential_for_gate_fixture
 
 
 class RaisingGitHub(FakeGitHub):
-    def request(self, path, body=None):
+    def request(self, path, body=None, *, method=None):
         value = self.responses.get(path)
         if isinstance(value, Exception):
             self.calls.append((path, body))
             raise value
-        return super().request(path, body)
+        return super().request(path, body, method=method)
 
 
 def review(head, login=BOT, commit=None):

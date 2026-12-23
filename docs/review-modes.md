@@ -119,6 +119,18 @@ texto inalterado, controles invisíveis e delimitadores de bloco inválidos
 ficam sem sugestão aplicável. O comentário explicativo continua disponível.
 O CodeMurphy não executa nem aplica o código proposto.
 
+## Aviso de revisão não concluída
+
+Um job verde sem revisão pode parecer uma aprovação. Por isso, quando a
+publicação está ligada e o veredito é suspenso, o CodeMurphy comenta na
+conversa do PR que aquele commit não foi aprovado, com os motivos, quantos
+achados ficaram sem publicar e o link da execução. O comentário é um só por
+PR: novos pushes o atualizam e a próxima revisão publicada o marca como
+concluída. Rascunhos e PRs pulados por bot, rótulo ou configuração não recebem
+o aviso. Se o GitHub recusar o comentário, o resultado da execução não muda e
+o relatório registra um alerta. O token precisa de `pull-requests: write`, que
+a publicação já exige.
+
 ## Verificação por caminho
 
 Com `verify_with` configurado, `review.verify_paths` permite concentrar a

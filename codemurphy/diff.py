@@ -153,6 +153,11 @@ def scan_lines(files, config: Config):
     return tuple(line for file in files if not _excluded(file, config) for line in file.lines)
 
 
+def eligible_changes(files, config: Config):
+    """Changed lines in the files the project chose to review; excluded lockfiles or snapshots do not count."""
+    return sum(file.expected for file in files if not _excluded(file, config))
+
+
 def scan_coverage(files, config: Config):
     """Coverage of a deterministic scan, which has no batch or size budget."""
     eligible = [file for file in files if not _excluded(file, config)]
