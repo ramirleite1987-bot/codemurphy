@@ -3,18 +3,17 @@
   "models": [
     {
       "id": "reviewer",
-      "provider": "openai-compatible",
-      "model": "gpt-5-mini",
-      "api_key_env": "OPENAI_API_KEY",
+      "provider": "opencode-go",
+      "model": "glm-5.3",
       "reasoning_effort": "low",
-      "max_output_tokens": 6000
+      "max_output_tokens": 32000
     },
     {
       "id": "verifier",
-      "provider": "anthropic",
-      "model": "claude-sonnet-4-6",
-      "api_key_env": "ANTHROPIC_API_KEY",
-      "max_output_tokens": 4000
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reasoning_effort": "low",
+      "max_output_tokens": 32000
     }
   ],
   "review": {
@@ -27,6 +26,7 @@
     "chunk_chars": 24000,
     "max_diff_chars": 240000,
     "max_batches": 12,
+    "timeout": 240,
     "deadline": 480,
     "instructions": "Abra o título com a falha observável. Para o mesmo exemplo de entrada, mostre o que acontecia antes e depois. Dê a menor correção e um teste com resultado esperado. Evite repetir o título nos demais campos.",
     "rules": [
