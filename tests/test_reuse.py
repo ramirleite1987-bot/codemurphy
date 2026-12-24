@@ -178,6 +178,9 @@ class ReviewTests(TestCase):
         # The quote is not in the diff, so the answer about that file proves nothing.
         report = self.review([self.a, self.long], bad=[long], quote="somewhere else", **SMALL)
         self.assertEqual(stats(report, "rejected"), (1, [a]))
+        # Below the project's own limits there is nothing to report.
+        report = self.review([self.a, self.long], bad=[long], min_severity="critical", **SMALL)
+        self.assertEqual(stats(report, "filtered"), (1, [a, long]))
         report = self.review([self.a, self.long], broken=[long], **SMALL)
         self.assertEqual(stats(report, "failed_requests"), (2, [a]))
         report = self.review([self.a, self.long], max_batches=2, **SMALL)

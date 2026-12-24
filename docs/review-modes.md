@@ -66,9 +66,10 @@ Com pendências e nenhum achado novo, a solicitação de alterações lista os
 comentários pendentes com o link de cada um. Para que um ponto já explicado não volte a
 ser apontado, ligue [`learn_from_replies`](../README.md#aprender-com-as-respostas-nos-prs).
 
-Com `review.approval`, arquivos deixados de fora por `review.include` ou
-`review.exclude` (testes, documentação, imagens) não suspendem o veredito:
-o score vale para o que o projeto escolheu revisar. Diff parcial ou arquivo
+Com `review.approval`, arquivos deixados de fora por `review.include`,
+`review.exclude` ou `review.skip_files` (testes, documentação, imagens) não
+suspendem o veredito: o score vale para o que o projeto escolheu revisar. Sem
+`review.approval`, eles suspendem. Diff parcial ou arquivo
 sem texto revisável continuam suspendendo. Se todos os arquivos do PR ficam de
 fora, não há veredito: o comentário no PR e o log da execução dizem o motivo.
 
@@ -129,7 +130,9 @@ conversa do PR que aquele commit não foi aprovado, com os motivos, quantos
 achados ficaram sem publicar e o link da execução. O comentário é um só por
 PR: novos pushes o atualizam e a próxima revisão publicada o marca como
 concluída. Rascunhos e PRs pulados por bot, rótulo ou configuração não recebem
-o aviso. Se o GitHub recusar o comentário, o resultado da execução não muda e
+o aviso. Com `review.reuse_unchanged`, o aviso também guarda quais arquivos já
+foram lidos sem achados, e a execução seguinte continua do que falta. Se o GitHub
+recusar o comentário, o resultado da execução não muda e
 o relatório registra um alerta. O token precisa de `pull-requests: write`, que
 a publicação já exige.
 
@@ -168,6 +171,27 @@ head (force-push ou rebase) ou quando a comparação passa de 300 arquivos.
 A revisão incremental exige publicação no modo `comment` e não combina
 com `--fail-on`: o status do job precisa refletir o PR inteiro. A Action
 só ativa o modo incremental quando essas condições valem.
+
+### Reaproveitar resultados em um veredito (`review.reuse_unchanged`)
+
+Um veredito vale para o PR inteiro, então `approve-reject` não usa a revisão
+incremental. Com `review.reuse_unchanged`, os arquivos que não mudaram desde a
+última revisão mantêm o resultado de lá e contam como cobertos, desde que
+tenham sido lidos por inteiro sem nenhum achado. O veredito diz quantos são e
+de qual commit vem o resultado.
+
+| | Incremental | `reuse_unchanged` |
+| --- | --- | --- |
+| Modos | `comment` | `approve-reject` e `comment` sem incremental |
+| O que volta ao modelo | Os arquivos que mudaram | Os que mudaram, os que tiveram achado e os que testam, importam ou usam algo de um arquivo que mudou |
+| Depois de force-push ou rebase | Revisa o PR inteiro | Compara o conteúdo do diff de cada arquivo |
+| Se a última execução ficou incompleta | Compara com a última revisão publicada | Continua do que faltou |
+
+Todas as outras exigências do veredito continuam: cobertura completa, nenhuma
+falha de modelo e verificação dos achados. Se todos os arquivos mantiverem o
+resultado, o veredito sai sem chamar o modelo. Uma revisão dispensada no GitHub
+continua informando o que foi lido. Veja [como funciona e os
+riscos](../README.md#conferir-no-arquivo-e-gastar-menos).
 
 ## Autoria da revisão
 

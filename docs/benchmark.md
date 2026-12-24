@@ -51,8 +51,9 @@ codemurphy benchmark suite.json --config .codemurphy.json --repository ../meu-pr
 ```
 
 O diff sai do ponto em que os dois commits se separam, como na revisão de um PR.
-Só esses casos podem usar `context.explore`, porque o modelo precisa do
-repositório no commit revisado; `inputs.<caso>.explored` diz se isso aconteceu.
+Só esses casos podem usar `context.explore` e `review.verify_files`, porque o modelo
+precisa do repositório no commit revisado; `inputs.<caso>.explored` diz se isso
+aconteceu.
 Compare a mesma suíte com e sem a opção para saber quanto ela ajuda, quanto demora
 e quanto custa.
 

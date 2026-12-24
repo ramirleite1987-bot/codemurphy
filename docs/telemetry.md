@@ -53,13 +53,19 @@ com a chave definida. A chave é reservada: não pode ser usada como
 
 | Evento | Quando | Propriedades principais |
 | --- | --- | --- |
-| `codemurphy review` | toda revisão concluída | `duration_ms`, `review_wall_ms`, `batches`, `reviewed_lines`, `input_tokens`, `output_tokens`, `estimated_usd`, `billed_usd`, `findings_total`, `findings_<severidade>`, `incremental_mode`, `outcome`, `publication`, `primary_model` |
-| `codemurphy model run` | um por modelo (principal, sombra e verificador) | `reviewer`, `role`, `provider`, `model`, `requests`, `failed_requests`, `wall_ms`, `p95_latency_ms`, tokens, custo, `errors` |
+| `codemurphy review` | toda revisão concluída | `duration_ms`, `review_wall_ms`, `batches`, `reviewed_lines`, `reused_files`, `reused_lines`, `skipped_files`, `skipped_lines`, `input_tokens`, `output_tokens`, `estimated_usd`, `billed_usd`, `findings_total`, `findings_<severidade>`, `incremental_mode`, `outcome`, `publication`, `primary_model` |
+| `codemurphy model run` | um por modelo (principal, sombra e verificador) | `reviewer`, `role`, `provider`, `model`, `requests`, `failed_requests`, `split_batches`, `extra_requests`, `wall_ms`, `p95_latency_ms`, tokens, custo, `errors` |
 | `codemurphy review skipped` | execução pulada (já revisado, fork, nada novo) | `reason`, `duration_ms` |
 | `codemurphy review error` | erro operacional | `error_type`, `duration_ms` |
 
 `outcome` é `ok`, `findings_gate` (achado atingiu `fail-on`) ou `incomplete`
 (cobertura parcial ou falha de modelo).
+
+`requests` conta lotes, mesmo os divididos por `review.split_batches`, e
+`extra_requests` conta as chamadas além deles: planejamento, segunda rodada e
+partes de lotes divididos. `reused_*` são os arquivos e as linhas que mantiveram o
+resultado de uma revisão anterior (`review.reuse_unchanged`), e `skipped_*` os
+deixados de fora por `review.skip_files`.
 
 ## Criar o dashboard
 

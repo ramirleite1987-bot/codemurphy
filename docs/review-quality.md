@@ -32,6 +32,37 @@ A simulação cobre dez commits do histórico principal até `20c0f64`, inclusiv
 
 Para reproduzir a linha da versão 0.6.3, execute o mesmo comando com o código e o perfil de `20c0f64`. Nessa versão, o commit `20035da` deixou de fora 489 linhas de testes. A versão 0.7.0 mantém o lote de até 24 mil caracteres, aumenta o orçamento de 160 mil para 240 mil por diff e permite até doze lotes. Também seleciona contexto Python e solicita sugestões aplicáveis. Foram três chamadas simuladas a mais e um aumento de 25,3% nos caracteres de entrada do perfil do projeto. Caracteres não medem tokens faturados, e preparar todas as linhas não garante encontrar todos os bugs.
 
+## Quanto cada push envia ao modelo
+
+As opções de [gastar menos](../README.md#conferir-no-arquivo-e-gastar-menos) dependem de como os PRs crescem, então a medida refaz a revisão de cada push, na ordem em que ocorreram. `pushes.json` traz os 50 pushes que o CI registrou nos PRs 1 a 31 deste repositório. Cada configuração pode ser um arquivo ou o próprio JSON:
+
+```sh
+git fetch origin 'refs/pull/*/head:refs/pr/*'
+python -m examples.benchmark.pushes examples/benchmark/pushes.json \
+  '{"review": {"chunk_chars": 3000, "max_batches": 32, "max_diff_chars": 96000}}' \
+  '{"review": {"chunk_chars": 6000, "max_batches": 32, "max_diff_chars": 96000, "skip_files": ["tests", "generated"], "compact_diff": true, "reuse_unchanged": true}}'
+```
+
+O comando produz a primeira e a quinta linha da tabela. Cada linha soma uma mudança às anteriores.
+
+| Configuração | Chamadas simuladas | Caracteres de sistema e entrada | Linhas cobertas | Revisões parciais |
+| --- | ---: | ---: | ---: | ---: |
+| Sem as opções | 985 | 6.127.060 | 23.117 de 34.452 (67%) | 17 de 50 |
+| `skip_files` com testes e gerados | 805 | 5.037.665 | 18.336 de 22.901 (80%) | 12 de 50 |
+| `compact_diff` | 627 | 3.911.881 | 20.348 de 22.901 (89%) | 5 de 50 |
+| `reuse_unchanged` | 526 | 3.271.078 | 20.589 de 22.901 (90%) | 5 de 50 |
+| Lotes de 6.000 caracteres | 271 | 2.404.591 | 20.859 de 22.901 (91%) | 4 de 50 |
+| Até 192.000 caracteres de diff | 298 | 2.659.654 | 22.901 de 22.901 (100%) | 0 de 50 |
+
+As linhas cobertas incluem as que mantiveram o resultado de um push anterior. O total cai na segunda linha porque `skip_files` tira da revisão 11.551 linhas de testes e arquivos gerados. Sozinhos, `compact_diff` e `reuse_unchanged` reduzem as chamadas em 17% e 11%. Com os limites padrão (12 lotes de 14.000 caracteres e 80.000 por revisão), as três opções juntas levam de 210 para 125 chamadas e de 3.291.215 para 1.825.502 caracteres.
+
+Cuidados ao ler esses números:
+
+- O provedor local responde com uma lista vazia. É o melhor caso para `reuse_unchanged`, porque um arquivo com achado volta ao modelo no push seguinte. Também não há chamadas ao verificador nem lotes divididos.
+- Só 19 dos 50 pushes vieram depois do primeiro do seu PR. Onde os PRs recebem mais pushes, o reaproveitamento pesa mais.
+- Caracteres não medem tokens cobrados, e a saída do modelo não entra na conta.
+- Cobrir uma linha não garante encontrar o defeito dela. Para saber se lotes maiores ou o formato compacto mudam os achados do seu modelo, compare as duas configurações com [`codemurphy benchmark`](benchmark.md).
+
 ## Calibração por feedback
 
 Grave revisões em modo `primary` com `--db` ou importe os relatórios JSON com `record`. Classifique os achados com `feedback`, incluindo os úteis. Execute a simulação com o mesmo arquivo de configuração usado na revisão.

@@ -1082,8 +1082,9 @@ def _explored(rows):
 
 
 def _clean_paths(files, unsent, answers, second, issues):
-    """The files with nothing left to look at: the model read every changed line and had nothing to say about any.
+    """The files with nothing left to look at: the model read every changed line and had nothing to report about any.
 
+    A finding below the project's own severity or confidence limits is nothing to report.
     `unsent` holds the batches with only blank lines, `answers` and `second` the (input, row) pairs of each round.
     """
     lines = [line for batch in unsent for line in batch]

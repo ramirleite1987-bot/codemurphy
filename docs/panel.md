@@ -57,8 +57,9 @@ Escolha o repositório e o período para acompanhar o mesmo projeto ao longo do 
   No resumo, o relógio cobre a execução do comando. Na tabela por modelo,
   mede o intervalo entre o início da primeira chamada e o fim da última.
 - **Linhas preparadas** divide o total de linhas alteradas preparadas pelo
-  total de linhas elegíveis. Uma falha no provedor pode deixar a revisão
-  incompleta mesmo quando todas as linhas foram preparadas.
+  total de linhas elegíveis. As linhas que mantiveram o resultado de uma revisão
+  anterior (`review.reuse_unchanged`) contam como preparadas. Uma falha no provedor
+  pode deixar a revisão incompleta mesmo quando todas as linhas foram preparadas.
 - **Confirmados / verificados** conta quantos achados o segundo modelo
   confirmou entre os candidatos avaliados em execuções sem falhas de chamada.
   O traço indica ausência de verificações válidas. Use o feedback humano
