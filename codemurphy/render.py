@@ -99,15 +99,21 @@ def approval_lines(approval, *, pt=False):
     return lines
 
 
-def _not_reviewed(cov, *, pt=False):
-    """What the review left out by choice, so that nobody takes it for reviewed."""
-    lines = []
+def _not_reviewed(report, *, pt=False):
+    """What this run did not read by choice, so that nobody takes it for reviewed now."""
+    cov, lines = report.get("coverage") or {}, []
     if skipped := cov.get("skipped_files"):
         names = {"generated": "arquivo(s) gerado(s)", "tests": "arquivo(s) de teste"} if pt else {
             "generated": "generated file(s)", "tests": "test file(s)"}
         files = (" e " if pt else " and ").join(f"{count} {names[kind]}" for kind, count in skipped.items())
         lines.append(f"Fora da revisão por `review.skip_files`: {files}, com {cov['skipped_lines']} linhas alteradas." if pt
                      else f"Left out by `review.skip_files`: {files}, with {cov['skipped_lines']} changed lines.")
+    if count := cov.get("reused_files"):
+        since = report["reuse"]["since"][:12]
+        lines.append(f"{count} arquivo(s) sem mudança desde a revisão do commit {since} ({cov['reused_lines']} linhas "
+                     "alteradas): vale o resultado de lá, sem achados." if pt else
+                     f"{count} file(s) unchanged since the review of commit {since} ({cov['reused_lines']} changed lines) "
+                     "keep its result, with no findings.")
     return lines
 
 
@@ -135,7 +141,7 @@ def verdict_summary(report, findings, posted):
     lines = [f"### CodeMurphy · {decision}", "", detail]
     if approval:
         lines += [""] + approval_lines(approval, pt=pt)
-    for note in _not_reviewed(report.get("coverage") or {}, pt=pt):
+    for note in _not_reviewed(report, pt=pt):
         lines += ["", note]
     if report.get("warnings"):
         lines.append("Confira os avisos de contexto no resumo da execução." if pt
@@ -173,7 +179,7 @@ def notice_reasons(report, language="English", *, fallback=None):
                 f"None of the {cov['files']} file(s) in this PR is covered by the project's {rules} rules. "
                 "The model was not called."]
     reasons = []
-    done, total = cov.get("reviewed_lines", 0), cov.get("eligible_lines", 0)
+    done, total = cov.get("reviewed_lines", 0) + cov.get("reused_lines", 0), cov.get("eligible_lines", 0)
     if done < total:
         reasons.append(f"Só {done} de {total} linhas alteradas couberam na revisão." if pt else
                        f"Only {done} of {total} changed lines fit in the review.")
@@ -190,6 +196,10 @@ def notice_reasons(report, language="English", *, fallback=None):
                        f"{rejected} model finding(s) had no valid evidence in the diff.")
     if not reasons and fallback:
         reasons.append(plain(fallback))
+    if clean := len(report.get("clean_files") or ()):
+        reasons.append(f"{clean} arquivo(s) já revisado(s) sem achados ficam guardados: a próxima execução continua do que "
+                       "falta." if pt else
+                       f"{clean} file(s) already reviewed without findings are kept: the next run goes on with the rest.")
     return reasons
 
 
@@ -223,7 +233,9 @@ def markdown(report, *, summary=False, issues=None):
               f"{cov['unreviewable_files']} files without text hunks.",
               f"Context: {report['context_used']}/{report['context_available']} references selected.",
               f"Run: `{report['run_id']}`"]
-    lines += _not_reviewed(cov)
+    lines += _not_reviewed(report)
+    if reason := (report.get("reuse") or {}).get("reason"):
+        lines.append(f"Every file was reviewed: {plain(reason)}.")
     if scope := report.get("incremental"):
         if scope["mode"] == "delta":
             lines.append(f"Incremental review since `{scope['since'][:12]}`: {scope['files']} changed files; "

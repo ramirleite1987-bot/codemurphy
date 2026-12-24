@@ -18,7 +18,7 @@ from . import factcheck, lessons, plan as planning
 from .checklists import checklists_for
 from .config import RUBRIC, SEVERITIES, match_path
 from .context import ReferenceIndex
-from .diff import eligible_changes, halves, make_batches, scan_coverage, scan_lines
+from .diff import halves, make_batches, scan_coverage, scan_lines
 from .explore import GUIDE, MAX_LINES, MAX_RESULT_CHARS, SUBMIT, Session, ToolError, converse
 from .providers import ModelError, Reply, call
 from .redact import redact
@@ -1065,19 +1065,36 @@ def _explored(rows):
     return {"explored": [entry for log in logs for entry in log]} if logs else {}
 
 
+def _clean_paths(files, unsent, answers, second, issues):
+    """The files with nothing left to look at: the model read every changed line and had nothing to say about any.
+
+    `unsent` holds the batches with only blank lines, `answers` and `second` the (input, row) pairs of each round.
+    """
+    lines = [line for batch in unsent for line in batch]
+    lines += [line for pack, row in answers if row.error is None for line in pack.lines]
+    read = Counter(line.path for line in lines if line.changed)
+    # A finding without valid evidence may be about any file of its request.
+    doubts = {line.path for pack, row in [*answers, *second] if row.rejected for line in pack.lines if line.changed}
+    doubts.update(issue["path"] for issue in issues)
+    return {file.path for file in files
+            if file.lines and not file.incomplete and read[file.path] == file.expected and file.path not in doubts}
+
+
 def run_review(config, files, refs=(), *, mode="primary", static_only=False, provider=call,
-               source=None, pr_text=None, warnings=(), formal=False, repository=None, answered=()):
+               source=None, pr_text=None, warnings=(), formal=False, repository=None, answered=(), kept=None):
     """`repository` (explore.Repository) lets the models look around when context.explore is on, and only the verifier read
     the files of the findings with review.verify_files.
 
     `answered` (lessons.learn) holds earlier findings and what maintainers replied, for review.learn_from_replies.
+    `kept` (reuse.Memory) holds the paths whose earlier result stands, for review.reuse_unchanged: the models do not get
+    them again, and the report says which files the next review may keep.
     """
     checker = _Explorer(repository) if repository and config.verify_files else None
     if config.explore is None or repository and not repository.searchable:
         repository = None
     started = time.perf_counter()
     deadline = started + config.deadline if config.deadline else None
-    batches, coverage = make_batches(files, config)
+    batches, coverage = make_batches(files, config, kept or ())
     if static_only:
         # The model budgets do not limit a deterministic scan: report what the scan covered.
         coverage = scan_coverage(files, config)
@@ -1086,7 +1103,8 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
     models = [] if static_only else [m for m in config.models if mode == "compare" or m.id == config.primary]
     warnings = list(warnings)
     large = config.large_changes
-    if not (large and models and batches and eligible_changes(files, config) >= large.min_lines):
+    if not (large and models and batches and
+            coverage["eligible_lines"] - coverage.get("reused_lines", 0) >= large.min_lines):
         large = None
     review_plan, extra = None, []
     if large and large.plan and len({line.path for batch in batches for line in batch}) + len(batches) > 2:
@@ -1109,7 +1127,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
     results = {"static": _static(scan_lines(files, config), config)}
     stats = {}
     verification = None
-    second = None
+    second, reread = None, []
     # A single match covers the entire review, including findings in dependent files.
     skip_verification = bool(models and config.verify_paths and not formal) and not any(
         match_path(path, pattern) for file in files for path in (file.path, file.previous_path)
@@ -1152,6 +1170,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
                         for index, item in enumerate(context_trace):
                             rows = [row for (batch, _), row in zip(parts, again, strict=True) if batch == index]
                             item["second_round"] = {"status": _status(rows), **_explored(rows)}
+                        reread = [(pack, row) for (_, pack), row in zip(parts, again, strict=True)]
                         failed = [row.error for row in again if row.error is not None]
                         second = {"requests": len(again), "failed_requests": len(failed),
                                   "new_findings": len({x["id"] for x in issues} - first)}
@@ -1188,6 +1207,11 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
         if fallbacks := metrics.get("exploration", {}).get("fallbacks"):
             warnings.append(f"{label}: {fallbacks} of {metrics['requests']} batches were reviewed without looking around "
                             f"the repository ({'; '.join(metrics['exploration']['fallback_reasons'])})")
+    if kept is not None and models:
+        sent = {item["batch"] for item in context_trace}
+        clean = kept | _clean_paths(files, [batch for number, batch in enumerate(batches, 1) if number not in sent],
+                                    [pair for outcome in completed[config.primary][2] for pair in outcome.parts], reread,
+                                    results[config.primary])
     prompt_version = PROMPT_VERSION if config.anchored_evidence else LEGACY_PROMPT_VERSION
     return {"schema": 1, "run_id": uuid4().hex, "created_at": datetime.now(timezone.utc).isoformat(),
             "source": source or {}, "mode": "static" if static_only else mode, "primary": config.primary,
@@ -1197,6 +1221,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             "verification": verification, "language": config.language,
             **({"plan": review_plan} if review_plan else {}), **({"second_round": second} if second else {}),
             **({"verification_skipped": "no_matching_paths"} if skip_verification else {}),
+            **({"clean_files": sorted(clean)} if kept is not None and models else {}),
             "private_context": any(r.private for r in refs),
             "context_available": len(refs), "context_used": len({key for pack in packs for key in pack.refs}),
             "warnings": warnings,

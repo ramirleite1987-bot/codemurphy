@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import re
 
+from . import reuse
 from .config import SHA, repo_name, safe_path, sensitive_path
 from .context import MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, project_excerpts, python_refs, reference
 from .diff import parse_patch
@@ -19,6 +20,8 @@ _MARKER = re.compile(r"<!-- codemurphy:[a-f0-9]{40}:([a-f0-9]{40}) -->")
 _FINGERPRINT = re.compile(r"<!-- codemurphy-finding:([a-f0-9]{24}) -->")
 _NOTICE = "<!-- codemurphy-notice -->"
 _COMPARE_FILE_LIMIT = 300
+# GitHub refuses a longer review or comment.
+_BODY_LIMIT = 65536
 _NO_SUCH_PATH = "Context path does not exist at the pinned commit"
 
 
@@ -535,7 +538,8 @@ def _require_formal_review(pull, report, config, scope):
     if coverage["partial"] or excluded or coverage["unreviewable_files"]:
         raise PublicationWithheld("Diff coverage is incomplete, excluded, or unavailable")
     primary = report["models"].get(config.primary)
-    if not primary or not primary["requests"]:
+    # With review.reuse_unchanged every file may already have its result, and full coverage was checked above.
+    if not primary or not primary["requests"] and not coverage.get("reused_files"):
         raise PublicationWithheld("No primary model batches were reviewed")
     if primary["requests"] != coverage["batches"]:
         raise PublicationWithheld("The primary reviewer did not cover every diff batch")
@@ -556,7 +560,8 @@ def _require_formal_review(pull, report, config, scope):
 
 
 def publish(api, pull, report, config, *, publisher=None, scope="primary", review_mode="comment",
-            skip_empty=False):
+            skip_empty=False, state=None):
+    """`state` is the hidden line that lets the next review keep results (reuse.Memory)."""
     if review_mode not in REVIEW_MODES:
         raise GitHubError("Invalid GitHub review mode")
     formal = review_mode == "approve-reject"
@@ -622,9 +627,10 @@ def publish(api, pull, report, config, *, publisher=None, scope="primary", revie
             raise PublicationWithheld("Could not verify the PR author's identity")
         if author.casefold() == publisher.casefold():
             raise PublicationWithheld("GitHub does not allow approving your own pull request; use a separate reviewer")
+    body = _with_state(body + "\n" + pull.marker, state)
     try:
         api.request(f"{pull.endpoint}/reviews", {"event": event, "commit_id": pull.head,
-                                                "body": body + "\n" + pull.marker, "comments": comments})
+                                                "body": body, "comments": comments})
     except GitHubError as exc:
         if formal and exc.status in (403, 422):
             hint = "Check the review token and repository permissions."
@@ -633,6 +639,11 @@ def publish(api, pull, report, config, *, publisher=None, scope="primary", revie
             raise GitHubError(f"GitHub declined {event} (HTTP {exc.status}). {hint}", exc.status) from None
         raise
     return "posted" + disposition
+
+
+def _with_state(body, state):
+    """`body` with the hidden line at the end, unless it makes the text too long to post."""
+    return f"{body}\n{state}" if state and len(body) + len(state) < _BODY_LIMIT else body
 
 
 def _find_notice(api, pull, publisher):
@@ -650,13 +661,31 @@ def _find_notice(api, pull, publisher):
     raise GitHubError("Too many comments to find the earlier notice")
 
 
+def own_texts(api, pull, publisher):
+    """The bodies of the publisher's reviews on this PR, oldest first, and of its notice: where an earlier state is."""
+    texts = []
+    for page in range(1, 11):
+        reviews = api.request(f"{pull.endpoint}/reviews?per_page=100&page={page}")
+        if not isinstance(reviews, list):
+            raise GitHubError("Invalid GitHub review list")
+        texts += [review.get("body") or "" for review in reviews
+                  if (review.get("user") or {}).get("login", "").casefold() == publisher.casefold()]
+        if len(reviews) < 100:
+            notice = _find_notice(api, pull, publisher)
+            return texts + ([notice["body"]] if notice else [])
+    raise GitHubError("Too many existing reviews to find the earlier results")
+
+
 def _edit_notice(api, pull, item, body):
     if item.get("body") != body:
         api.request(f"/repos/{pull.repo}/issues/comments/{item['id']}", {"body": body}, method="PATCH")
 
 
-def post_notice(api, pull, reasons, *, publisher=None, language="English", run_url=None, findings=0):
-    """Say on the PR that this head got no review. One comment per PR, edited on later pushes."""
+def post_notice(api, pull, reasons, *, publisher=None, language="English", run_url=None, findings=0, state=None):
+    """Say on the PR that this head got no review. One comment per PR, edited on later pushes.
+
+    `state` as in `publish`: what was reviewed before the run ended without a verdict is not reviewed again.
+    """
     _verify(api, pull)
     publisher = review_publisher(api, publisher)
     if last_reviewed_head(api, pull, publisher) == pull.head:
@@ -664,6 +693,9 @@ def post_notice(api, pull, reasons, *, publisher=None, language="English", run_u
         return
     body = notice(pull.head, reasons, language=language, run_url=run_url, findings=findings) + "\n" + _NOTICE
     existing = _find_notice(api, pull, publisher)
+    # A run that never got to the models has nothing new to say about the files.
+    earlier = ((existing or {}).get("body") or "").splitlines()
+    body = _with_state(body, state or next((line for line in earlier if line.startswith(reuse.PREFIX)), None))
     if existing is None:
         api.request(f"/repos/{pull.repo}/issues/{pull.number}/comments", {"body": body})
     else:

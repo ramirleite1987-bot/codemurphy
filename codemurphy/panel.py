@@ -294,7 +294,7 @@ def metric_queries(days, repo=None):
             sum(toFloat(properties.input_tokens)) + sum(toFloat(properties.output_tokens)) AS tokens,
             sum(toFloat(properties.findings_total)) AS findings,
             round(100 * countIf(properties.outcome = 'incomplete') / nullIf(count(), 0), 1) AS incomplete_pct,
-            round(100 * sum(toFloat(properties.reviewed_lines)) /
+            round(100 * sum(toFloat(properties.reviewed_lines) + coalesce(toFloat(properties.reused_lines), 0)) /
                 nullIf(sum(toFloat(properties.eligible_lines)), 0), 1) AS prepared_pct,
             sumIf(toFloat(properties.verification_checked), {verified}) AS checked,
             sumIf(toFloat(properties.verification_confirmed), {verified}) AS confirmed

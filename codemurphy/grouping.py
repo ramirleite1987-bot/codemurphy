@@ -13,6 +13,12 @@ _GENERIC = frozenset({"index", "main", "mod", "lib", "types", "type", "utils", "
 _AFFIX = re.compile(r"^(?:test_)|(?:[._-](?:test|tests|spec|stories|e2e|int|unit|snap|module|d))+$")
 _IMPORT = re.compile(r"\b(?:import|from|require|include|use|mod|source|extends|uses)\b")
 _WORD = re.compile(r"[A-Za-z0-9_-]+")
+_NAME = re.compile(r"[A-Za-z_$][\w$]{3,}")
+# A declaration that starts its line, so that other files may use the name.
+_DECLARED = re.compile(
+    r"(?:(?:export|default|declare|async|public|internal|static|final|abstract|sealed|open|data|unsafe|pub(?:\([a-z]+\))?)\s+)*"
+    r"(?:def|class|function\*?|const|let|var|val|type|interface|enum|fn|fun|func|struct|trait|protocol|record|object)\s+"
+    r"(?:\([^)]*\)\s*)?" + f"({_NAME.pattern})")
 
 
 def subject(path):
@@ -26,6 +32,27 @@ def _near(a, b):
     """Same directory, or one directory inside the other (`cart/__tests__` and `cart`)."""
     a, b = PurePosixPath(a).parent, PurePosixPath(b).parent
     return a == b or a == b.parent or b == a.parent
+
+
+def _imported(file):
+    """The words of the lines of a diff that load something."""
+    return {word.casefold() for line in file.lines if _IMPORT.search(line.text) for word in _WORD.findall(line.text)}
+
+
+def dependents(files, changed):
+    """The `files` that test, import or use something declared in the `changed` ones, as far as their diffs show."""
+    by_subject = {}
+    for file in changed:
+        by_subject.setdefault(subject(file.path), []).append(file.path)
+    declared = {match[1] for file in changed for line in file.lines if line.changed and (match := _DECLARED.match(line.text))}
+
+    def depends(file):
+        name = subject(file.path)
+        if any(name not in _GENERIC or _near(file.path, path) for path in by_subject.get(name, ())):
+            return True
+        return (not (by_subject.keys() - _GENERIC - {name}).isdisjoint(_imported(file)) or
+                any(not declared.isdisjoint(_NAME.findall(line.text)) for line in file.lines))
+    return [file for file in files if depends(file)]
 
 
 def related_groups(files):
@@ -57,11 +84,7 @@ def related_groups(files):
                     join(i, j)
     # Then imports: a line of the diff that loads something named like exactly one other changed subject.
     for i, file in enumerate(files):
-        named = set()
-        for line in file.lines:
-            if _IMPORT.search(line.text):
-                named.update(word.casefold() for word in _WORD.findall(line.text))
-        for name in sorted(named - _GENERIC - {subjects[i]}):
+        for name in sorted(_imported(file) - _GENERIC - {subjects[i]}):
             targets = by_subject.get(name, ())
             if targets and len({PurePosixPath(files[j].path).parent for j in targets}) <= 2:
                 for j in targets:
