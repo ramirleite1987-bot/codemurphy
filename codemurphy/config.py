@@ -146,6 +146,13 @@ class Explore:
     max_chars: int = 120_000
 
 
+@dataclass(frozen=True)
+class Learn:
+    """review.learn_from_replies: which answered findings of earlier reviews each batch may see."""
+    days: int = 90
+    max_items: int = 6
+
+
 # Points a confirmed finding takes off the 0-100 approval score, by severity.
 DEFAULT_PENALTIES = (("low", 2), ("medium", 10), ("high", 30), ("critical", 100))
 
@@ -217,6 +224,8 @@ class Config:
     workflow_review_mode: str = "comment"
     # review.approval: score-based verdicts in approve-reject mode (None keeps "any finding requests changes").
     approval: Approval | None = None
+    # GitHub only: show the reviewer what maintainers replied to its earlier findings (None: off).
+    learn: Learn | None = None
 
     def excluded(self, path):
         return (sensitive_path(path) or
@@ -354,6 +363,14 @@ def _explore(value):
                    integer(value.get("max_chars", 120_000), "context.explore.max_chars", 4000, 1_000_000))
 
 
+def _learn(value):
+    if type(value) is bool:
+        return Learn() if value else None
+    obj(value, "days max_items", "review.learn_from_replies")
+    return Learn(integer(value.get("days", 90), "review.learn_from_replies.days", 1, 365),
+                 integer(value.get("max_items", 6), "review.learn_from_replies.max_items", 1, 20))
+
+
 def _approval(value):
     obj(value, "min_score penalties require_addressed human_threads check_threads require_verifier", "review.approval")
     flags = {}
@@ -381,7 +398,7 @@ def load_config(raw=None):
     review = obj(raw.get("review", {}), "categories include exclude include_pr_text language instructions rules min_severity "
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
                  "max_parallel timeout structured_comments anchored_evidence verify_with verify_paths deadline max_changed_lines "
-                 "skip_bots skip_label max_reviews_per_hour github_suggestions approval", "review")
+                 "skip_bots skip_label max_reviews_per_hour github_suggestions approval learn_from_replies", "review")
     context = obj(raw.get("context", {}), "files linked excerpts python_files explore", "context")
     workflow = obj(raw.get("workflow", {}), "review runner publish review_mode", "workflow")
     workflow_publish = workflow.get("publish", False)
@@ -479,4 +496,5 @@ def load_config(raw=None):
                   files=files, linked=linked, excerpts=excerpts, python_files=python_files,
                   explore=_explore(context.get("explore", False)),
                   workflow_review=workflow_review, workflow_runner=workflow_runner,
-                  workflow_publish=workflow_publish, workflow_review_mode=workflow_review_mode, approval=approval)
+                  workflow_publish=workflow_publish, workflow_review_mode=workflow_review_mode, approval=approval,
+                  learn=_learn(review.get("learn_from_replies", False)))

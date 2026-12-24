@@ -10,6 +10,7 @@ import re
 import time
 from uuid import uuid4
 
+from . import lessons
 from .config import RUBRIC, SEVERITIES, match_path
 from .context import ReferenceIndex
 from .diff import make_batches, scan_coverage, scan_lines
@@ -162,8 +163,9 @@ def config_fingerprint(config):
             del data[field]
     if not config.anchored_evidence:
         del data["anchored_evidence"]
-    if config.explore is None:
-        del data["explore"]
+    for field in ("explore", "learn"):
+        if data[field] is None:
+            del data[field]
     # When and whether a PR is reviewed does not change what a review is.
     for field in ("max_changed_lines", "skip_bots", "skip_label", "max_reviews_per_hour", "approval",
                   "workflow_publish", "workflow_review_mode"):
@@ -179,7 +181,7 @@ def config_fingerprint(config):
     return _hash(data)
 
 
-def _system(config, rules, refs):
+def _system(config, rules, refs, answers=()):
     rubric = {c: RUBRIC[c] for c in config.categories}
     policy = {"language": config.language, "rubric": rubric,
               "instructions": redact(config.instructions),
@@ -191,6 +193,8 @@ def _system(config, rules, refs):
     if any(ref.id.startswith("project:python:") for ref in refs):
         policy["python_context"] = ("Python excerpts are name matches in the base revision only. Check the "
                                     "binding and changes in the diff before assuming the same behavior still applies.")
+    if answers:
+        policy["earlier_answers"] = lessons.POLICY
     system, example = (_ANCHORED_SYSTEM, _ANCHORED_EXAMPLE) if config.anchored_evidence else (_SYSTEM, _EXAMPLE)
     if config.github_suggestions:
         policy["replacement"] = ("Use an empty string unless a single RIGHT addition can be fixed entirely "
@@ -603,8 +607,11 @@ def _request_status(row):
 
 
 def run_review(config, files, refs=(), *, mode="primary", static_only=False, provider=call,
-               source=None, pr_text=None, warnings=(), formal=False, repository=None):
-    """`repository` (explore.Repository) lets the models look around when context.explore is on."""
+               source=None, pr_text=None, warnings=(), formal=False, repository=None, answered=()):
+    """`repository` (explore.Repository) lets the models look around when context.explore is on.
+
+    `answered` (lessons.learn) holds earlier findings and what maintainers replied, for review.learn_from_replies.
+    """
     if config.explore is None:
         repository = None
     started = time.perf_counter()
@@ -642,7 +649,10 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             data["pr"] = redact(pr_text)[:3000]
         if repository:
             data["changed_files"] = repository.changed_files(paths)
-        packs.append((_system(config, rules, relevant), json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+        answers = lessons.select(answered, batch, config.learn.max_items) if config.learn else []
+        if answers:
+            data["earlier_answers"] = [x.payload() for x in answers]
+        packs.append((_system(config, rules, relevant, answers), json.dumps(data, ensure_ascii=False, separators=(",", ":")),
                       anchors, {x.id: x for x in relevant}, by_id))
         context_trace.append({
             "batch": batch_number, "diff_paths": paths,
@@ -652,6 +662,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             "global_instructions": bool(config.instructions),
             "rules": [{"index": index, "patterns": [redact(pattern) for pattern in patterns],
                        "matched_paths": matching} for index, patterns, _, matching in rules],
+            **({"earlier_answers": [x.url for x in answers]} if answers else {}),
             "reviewers": {},
         })
     results = {"static": _static(scan_lines(files, config), config)}
@@ -717,5 +728,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             **({"verification_skipped": "no_matching_paths"} if skip_verification else {}),
             "private_context": any(r.private for r in refs),
             "context_available": len(refs), "context_used": len(used_refs), "warnings": warnings,
+            **({"earlier_answers": {"available": len(answered), "used": len(
+                {url for item in context_trace for url in item.get("earlier_answers", ())})}} if config.learn else {}),
             "context_trace": context_trace,
             "wall_ms": round((time.perf_counter() - started) * 1000, 1)}

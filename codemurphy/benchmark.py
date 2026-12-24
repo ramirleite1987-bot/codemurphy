@@ -7,6 +7,8 @@ from pathlib import Path
 from .config import LABEL, RUBRIC, SHA, array, integer, number, obj, safe_path, string
 from .context import reference
 from .diff import from_unified
+from .explore import Repository
+from .gitlocal import snapshot
 from .providers import call
 from .redact import redact
 from .review import config_fingerprint, percentile95, publication_findings, reviewer_metadata, run_review
@@ -37,6 +39,8 @@ class Case:
     files: tuple
     refs: tuple
     expected: tuple
+    # The reviewed commit, when the case names a Git range instead of a diff file.
+    commit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -81,7 +85,21 @@ def _targets(raw):
     return tuple(result)
 
 
-def load_suite(path):
+def _patch(root, case, case_id, repository):
+    """The diff of a case: a file beside the suite, or a pinned commit range of a local clone."""
+    if "diff" in case:
+        if "base" in case or "head" in case:
+            raise BenchmarkError(f"Case {case_id} needs either diff or base and head")
+        return _fixture(root, case["diff"], 1_000_000), None
+    base, head = (string(case.get(key), f"case {key}", 40) for key in ("base", "head"))
+    if not SHA.fullmatch(base) or not SHA.fullmatch(head):
+        raise BenchmarkError(f"Case {case_id} needs base and head commit SHAs")
+    if repository is None:
+        raise BenchmarkError(f"Case {case_id} names commits; use --repository with a clone that has them")
+    return snapshot(repository, base, head, False)[2].encode(), head
+
+
+def load_suite(path, repository=None):
     path = Path(path).resolve()
     root = path.parent
     raw = obj(read_json(path), "id cases", "benchmark suite")
@@ -89,9 +107,9 @@ def load_suite(path):
     digest = hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=True).encode())
     cases = []
     for case in array(raw.get("cases"), "cases", 50):
-        obj(case, "id diff context expected", "benchmark case")
+        obj(case, "id diff base head context expected", "benchmark case")
         case_id = _id(case.get("id"), "case ID")
-        patch = _fixture(root, case.get("diff"), 1_000_000)
+        patch, commit = _patch(root, case, case_id, repository)
         digest.update(hashlib.sha256(patch).digest())
         files = tuple(from_unified(patch.decode("utf-8")))
         if not files:
@@ -115,7 +133,7 @@ def load_suite(path):
             if not any(p == target["path"] and s == target["side"] and target["start"] <= n <= target["end"]
                        for p, s, n in changed):
                 raise BenchmarkError(f"Expected finding {target['id']} in {case_id} is not on a changed line")
-        cases.append(Case(case_id, files, tuple(refs), expected))
+        cases.append(Case(case_id, files, tuple(refs), expected, commit))
     if not cases or len({c.id for c in cases}) != len(cases):
         raise BenchmarkError("Suite needs one or more cases with unique IDs")
     return Suite(identifier, digest.hexdigest(), tuple(cases))
@@ -206,7 +224,7 @@ def _total_usd(values):
     return round(sum(values), 10) if all(v is not None for v in values) else None
 
 
-def evaluate(suite, config, *, static_only=False, baselines=None, provider=call):
+def evaluate(suite, config, *, static_only=False, baselines=None, provider=call, repository=None):
     model_ids = [] if static_only else [m.id for m in config.models]
     labels = ["static"]
     if model_ids:
@@ -220,9 +238,12 @@ def evaluate(suite, config, *, static_only=False, baselines=None, provider=call)
         outputs[label] = {}
     snapshots = {}
     for case in suite.cases:
-        report = run_review(config, case.files, case.refs, mode="compare",
-                            static_only=static_only, provider=provider)
-        snapshots[case.id] = {"input_sha256": report["input_sha256"], "coverage": report["coverage"]}
+        explorable = config.explore and case.commit and not static_only
+        report = run_review(config, case.files, case.refs, mode="compare", static_only=static_only, provider=provider,
+                            repository=Repository(repository, case.commit, case.files, config, suite.id)
+                            if explorable else None)
+        snapshots[case.id] = {"input_sha256": report["input_sha256"], "coverage": report["coverage"],
+                              **({"explored": bool(explorable)} if config.explore else {})}
         if reason := report.get("verification_skipped"):
             snapshots[case.id]["verification_skipped"] = reason
         anchors = {(x.path, x.side, x.number) for f in case.files for x in f.lines if x.changed}

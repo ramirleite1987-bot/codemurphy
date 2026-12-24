@@ -9,6 +9,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from codemurphy import explore
+from codemurphy.benchmark import evaluate, load_suite
 from codemurphy.cli import main
 from codemurphy.config import ConfigError, Explore, load_config
 from codemurphy.context import Reference
@@ -380,6 +381,40 @@ class ReviewTests(Project):
         for value in ("yes", 1, {"rounds": 0}, {"rounds": 51}, {"max_chars": 1}, {"other": 1}):
             with self.subTest(value=value), self.assertRaises(ConfigError):
                 read(value)
+
+
+class BenchmarkTests(Project):
+    def suite(self, **case):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "suite.json"
+        path.write_text(json.dumps({"id": "real", "cases": [{"id": "pr-1", "expected": [
+            {"id": "crash", "path": "src/cart.ts", "side": "RIGHT", "start": 2, "category": "correctness"}], **case}]}))
+        return path
+
+    def test_a_case_can_name_commits_and_be_explored(self):
+        suite = load_suite(self.suite(base=self.base, head=self.head), self.root)
+        [case] = suite.cases
+        self.assertEqual((case.commit, [f.path for f in case.files]), (self.head, ["src/cart.ts", "src/new.ts"]))
+        replies = iter([use("file_read", file_path="src/total.ts"), use(SUBMIT, findings=[FINDING])])
+        result = evaluate(suite, self.config(), provider=lambda *_, **__: next(replies), repository=self.root)
+        self.assertEqual(result["candidates"]["m"]["own"]["tp"], 1)
+        self.assertIs(result["inputs"]["pr-1"]["explored"], True)
+        self.assertNotIn("explored", evaluate(suite, self.config(on=False), static_only=True)["inputs"]["pr-1"])
+
+    def test_commits_need_a_clone_and_exclude_a_diff_file(self):
+        for case, words in (({"base": self.base, "head": self.head}, "--repository"),
+                            ({"base": "main", "head": self.head}, "commit SHAs"),
+                            ({"diff": "x.diff", "base": self.base}, "either diff or base and head"),
+                            ({"base": self.base}, "case head")):
+            with self.subTest(words), self.assertRaisesRegex(ValueError, words):
+                load_suite(self.suite(**case))
+
+    def test_from_the_command_line(self):
+        path = self.suite(base=self.base, head=self.head)
+        with redirect_stdout(StringIO()) as output:
+            self.assertEqual(main(["benchmark", str(path), "--repository", str(self.root), "--static-only"]), 0)
+        self.assertIn("Common completed cases: 1/1", output.getvalue())
 
 
 class ProtocolTests(TestCase):

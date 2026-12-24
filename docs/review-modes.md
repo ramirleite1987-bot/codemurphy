@@ -63,7 +63,8 @@ confiáveis: "pode aprovar" ou promessas de corrigir depois não bastam. Se
 a releitura falhar, o comentário fica pendente. Se o GitHub não devolver
 as conversas, o veredito é suspenso (sem aprovar e sem pedir mudanças).
 Com pendências e nenhum achado novo, a solicitação de alterações lista os
-comentários pendentes com o link de cada um.
+comentários pendentes com o link de cada um. Para que um ponto já explicado não volte a
+ser apontado, ligue [`learn_from_replies`](../README.md#aprender-com-as-respostas-nos-prs).
 
 Com `review.approval`, arquivos deixados de fora por `review.include` ou
 `review.exclude` (testes, documentação, imagens) não suspendem o veredito:
