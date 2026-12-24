@@ -5,6 +5,7 @@ import json
 import re
 
 from .config import Config
+from .grouping import related_groups
 from .redact import Scrubber, redact
 
 _HUNK = re.compile(r"^@@ -(\d{1,9})(?:,(\d{1,9}))? \+(\d{1,9})(?:,(\d{1,9}))? @@")
@@ -192,39 +193,58 @@ def _diff_blocks(lines, config):
                 yield (line,), size
 
 
-def make_batches(files, config: Config):
+def _fill(groups, config, *, whole):
+    """Pack groups of files into batches; `whole` starts a new batch rather than split what fits in one."""
     batches, batch = [], []
-    spent = size = reviewed = total = excluded = missing = truncated = 0
+    spent = size = reviewed = 0
+
     def flush():
         nonlocal size, batch
         if any(x.changed for x in batch):
             batches.append(tuple(batch))
         batch, size = [], 0
 
-    for file in files:
-        if _excluded(file, config):
-            excluded += 1
-            continue
-        total += file.expected
-        missing += file.missing
-        truncated += file.incomplete
-        for block, cost in _diff_blocks(file.lines, config):
-            if cost > config.chunk_chars or spent + cost > config.max_diff_chars:
-                continue
-            if size + cost > config.chunk_chars:
+    for group in groups:
+        blocks = [list(_diff_blocks(file.lines, config)) for file in group]
+        costs = [sum(cost for _, cost in rows) for rows in blocks]
+        if whole and size and size + sum(costs) > config.chunk_chars >= sum(costs):
+            flush()
+        for rows, total in zip(blocks, costs, strict=True):
+            if whole and size and size + total > config.chunk_chars >= total:
                 flush()
-            if len(batches) >= config.max_batches:
-                break
-            # Don't let unchanged context alone exhaust the whole diff budget.
-            if not block[0].changed and config.max_diff_chars - spent < config.chunk_chars // 3:
-                continue
-            batch.extend(block)
-            spent += cost
-            size += cost
-            if block[0].changed:
-                reviewed += len(block)
+            for block, cost in rows:
+                if cost > config.chunk_chars or spent + cost > config.max_diff_chars:
+                    continue
+                if size + cost > config.chunk_chars:
+                    flush()
+                if len(batches) >= config.max_batches:
+                    break
+                # Don't let unchanged context alone exhaust the whole diff budget.
+                if not block[0].changed and config.max_diff_chars - spent < config.chunk_chars // 3:
+                    continue
+                batch.extend(block)
+                spent += cost
+                size += cost
+                if block[0].changed:
+                    reviewed += len(block)
     flush()
-    return batches, {"files": len(files), "excluded_files": excluded, "unreviewable_files": missing,
+    return batches, reviewed
+
+
+def make_batches(files, config: Config):
+    eligible = [file for file in files if not _excluded(file, config)]
+    batches, reviewed = _fill([eligible], config, whole=False)
+    if config.group_files:
+        groups = related_groups(eligible)
+        # Keeping files whole can need more batches than allowed: never trade coverage for a better grouping.
+        for whole in (False, True):
+            candidate, covered = _fill(groups, config, whole=whole)
+            if covered >= reviewed:
+                batches, reviewed = candidate, covered
+    total = sum(file.expected for file in eligible)
+    truncated = sum(file.incomplete for file in eligible)
+    return batches, {"files": len(files), "excluded_files": len(files) - len(eligible),
+                     "unreviewable_files": sum(file.missing for file in eligible),
                      "incomplete_patches": truncated, "eligible_lines": total, "reviewed_lines": reviewed,
                      "omitted_lines": max(0, total - reviewed), "batches": len(batches),
                      "partial": reviewed != total or bool(truncated)}

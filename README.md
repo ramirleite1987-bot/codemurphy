@@ -132,6 +132,47 @@ citação. O verificador (`review.verify_with`) usa as mesmas ferramentas.
 O relatório lista as chamadas em `context_trace[].explored` e o total em
 `models.<id>.exploration`. O padrão é desligado.
 
+### Menos achados errados e lotes melhores
+
+Estas opções de `review` também seguem o desenho do open-code-review. Todas vêm
+desligadas e funcionam com ou sem `context.explore`.
+
+| Opção | O que faz | Custo |
+| --- | --- | --- |
+| `verify_policy: "refute"` | O verificador só remove um achado quando cita uma linha real que o desmente | O mesmo do `verify_with` |
+| `repair_findings: true` | Devolve ao modelo os achados com linha, trecho, citação ou formato inválido para ele corrigir uma vez | Uma chamada só nos lotes com rejeição |
+| `group_files: true` | Põe no mesmo lote o teste e o código testado, e o módulo e quem o importa | Pode usar mais lotes, nunca com menos cobertura |
+| `checklists: true` | Acrescenta uma lista do que verificar em cada linguagem do lote | Alguns tokens por lote |
+| `large_changes: true` | Em mudanças grandes, planeja os riscos antes e faz uma segunda rodada | Uma chamada, mais uma por lote |
+
+**Política do verificador.** Com `verify_with`, o padrão `"confirm"` publica só o
+que o verificador confirma. `"refute"` publica tudo o que ele não desmentir: a
+refutação precisa copiar uma linha que exista no lote, no contexto ou no arquivo,
+e uma refutação sem essa linha é ignorada. Achados abaixo de `min_confidence`, que
+só chegam ao verificador em `approve-reject`, continuam exigindo confirmação. O
+relatório traz `verification.refuted` (motivo e linha) e `verification.unproven_ids`.
+Use `"confirm"` para publicar menos achados errados e `"refute"` para perder menos
+achados corretos. Com `context.explore`, o verificador recebe também o código em
+volta de cada achado, nas duas políticas.
+
+Definir `verify_policy` também permite usar em `verify_with` o mesmo modelo do
+principal, com outro `id`. É uma segunda leitura, não uma opinião independente, e
+por isso não basta para um veredito `approve-reject`, a menos que
+`review.approval.require_verifier` seja `false`.
+
+**Correção de achados.** Se o trecho citado existir em uma única linha alterada, o
+CodeMurphy ajusta a linha sem chamar o modelo. Senão, faz uma rodada de correção
+por lote, com até 10 achados. O que não for corrigido continua em
+`rejected_reasons`, e o total recuperado aparece em `models.<id>.repaired`.
+
+**Mudanças grandes.** `large_changes` aceita
+`{"min_lines": 200, "plan": true, "second_round": true}`; `min_lines` conta só os
+arquivos revisáveis. O plano lê o diff inteiro e entrega a cada lote perguntas
+sobre os arquivos dele, úteis para riscos que atravessam lotes. A segunda rodada
+relê os lotes sabendo o que já foi apontado, exige `verify_with` e é pulada quando
+falta prazo. Se uma dessas etapas falhar, a revisão segue com um aviso. As
+chamadas aparecem em `models.<id>.extra_requests`.
+
 ### Contexto automático em Python
 
 Em `context.python_files`, indique os arquivos nos quais o CodeMurphy pode

@@ -498,6 +498,9 @@ def _require_formal_review(pull, report, config, scope):
     single = config.approval is not None and not config.approval.require_verifier and not config.verify_with
     if not single and (not config.verify_with or verification.get("reviewer") != config.verify_with):
         raise PublicationWithheld("A formal review requires a second reviewer (review.verify_with)")
+    if config.same_model_verifier() and (config.approval is None or config.approval.require_verifier):
+        raise PublicationWithheld("A formal review requires a different model in review.verify_with, "
+                                  "or review.approval.require_verifier false")
     coverage = report["coverage"]
     # With review.approval, files left out by the project's include/exclude policy do not block the verdict:
     # the score covers what the project chose to review. Partial or unreadable diffs still do.

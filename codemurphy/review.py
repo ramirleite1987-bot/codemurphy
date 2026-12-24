@@ -10,11 +10,12 @@ import re
 import time
 from uuid import uuid4
 
-from . import lessons
+from . import factcheck, lessons, plan as planning
+from .checklists import checklists_for
 from .config import RUBRIC, SEVERITIES, match_path
 from .context import ReferenceIndex
-from .diff import make_batches, scan_coverage, scan_lines
-from .explore import GUIDE, SUBMIT, Session, converse
+from .diff import eligible_changes, make_batches, scan_coverage, scan_lines
+from .explore import GUIDE, MAX_LINES, SUBMIT, Session, converse
 from .providers import ModelError, Reply, call
 from .redact import redact
 from .render import safe_replacement
@@ -99,6 +100,22 @@ issues unrelated to the change, and claims that contradict the project's supplie
 Confirm only supported findings. If nothing is supported, return {"confirmed":[]}.
 Do not reword findings or invent IDs.
 """
+_REPAIR_SYSTEM = """
+Correction round: the user JSON now has corrections, the findings of your previous answer that failed validation, each
+with the reason. Fix only what the reason says, normally the line, side, quote, anchor_id or citation, and check
+the diff rows again before you answer. Copy the number of each entry into the finding's "correction" field.
+Leave out an entry that no changed line of this diff supports. Do not add other findings.
+available_references lists the citation ids you may use besides the ones in context, with their lines.
+"""
+_SECOND_SYSTEM = """
+Second pass: already_reported in the user JSON lists the findings of a first pass over the whole change. Look for
+defects that pass missed, with special attention to code none of them mentions. Do not repeat, rephrase or extend an
+item of that list, not even at another line. An empty answer is the expected result when the first pass was complete.
+"""
+_PLAN_POLICY = ("plan in the user JSON was written by a model after a quick look at the whole change. Its risks are "
+                "questions to check against the code, not findings: report one only if the diff proves it.")
+_CHECKLIST_POLICY = ("Use each checklist only for files matching its paths. look_for lists common defects, not defects "
+                     "known to be here. Follow before_reporting before any finding of that kind.")
 _POLICY = "\nTrusted project policy:\n"
 
 
@@ -115,7 +132,7 @@ _STRING = {"type": "string"}
 _POSITIVE_LINE = {"type": "integer", "minimum": 1}
 
 
-def _finding_schema(config, anchors):
+def _finding_schema(config, anchors, *, correction=False):
     evidence = ({"anchor_id": {"type": "string", "enum": list(anchors)}, "before_behavior": _STRING}
                 if config.anchored_evidence else {
                     "path": _STRING, "side": {"type": "string", "enum": ["LEFT", "RIGHT"]},
@@ -131,6 +148,7 @@ def _finding_schema(config, anchors):
         "title": _STRING, "trigger": _STRING, "impact": _STRING,
         "suggestion": _STRING, "verification": _STRING, "citations": _list_schema(citation),
         **({"replacement": _STRING} if config.github_suggestions else {}),
+        **({"correction": _POSITIVE_LINE} if correction else {}),
     })
     return _object_schema({"findings": _list_schema(finding)})
 
@@ -163,8 +181,9 @@ def config_fingerprint(config):
             del data[field]
     if not config.anchored_evidence:
         del data["anchored_evidence"]
-    for field in ("explore", "learn"):
-        if data[field] is None:
+    for field, default in (("explore", None), ("learn", None), ("verify_policy", "confirm"), ("repair_findings", False),
+                           ("group_files", False), ("checklists", False), ("large_changes", None)):
+        if data[field] == default:
             del data[field]
     # When and whether a PR is reviewed does not change what a review is.
     for field in ("max_changed_lines", "skip_bots", "skip_label", "max_reviews_per_hour", "approval",
@@ -181,7 +200,7 @@ def config_fingerprint(config):
     return _hash(data)
 
 
-def _system(config, rules, refs, answers=()):
+def _system(config, rules, refs, paths=(), *, planned=False, answers=()):
     rubric = {c: RUBRIC[c] for c in config.categories}
     policy = {"language": config.language, "rubric": rubric,
               "instructions": redact(config.instructions),
@@ -193,6 +212,10 @@ def _system(config, rules, refs, answers=()):
     if any(ref.id.startswith("project:python:") for ref in refs):
         policy["python_context"] = ("Python excerpts are name matches in the base revision only. Check the "
                                     "binding and changes in the diff before assuming the same behavior still applies.")
+    if config.checklists and (checklists := checklists_for(paths)):
+        policy["checklists"] = {"use": _CHECKLIST_POLICY, "items": checklists}
+    if planned:
+        policy["plan"] = _PLAN_POLICY
     if answers:
         policy["earlier_answers"] = lessons.POLICY
     system, example = (_ANCHORED_SYSTEM, _ANCHORED_EXAMPLE) if config.anchored_evidence else (_SYSTEM, _EXAMPLE)
@@ -230,6 +253,19 @@ def _text(obj, key, limit, *, strip=True):
     return value.strip() if strip else value
 
 
+def _relocate(anchor, path, side, quote, anchors):
+    """The changed line a finding quotes, when its number is wrong but the quote names exactly one line."""
+    if not isinstance(quote, str) or not quote.strip() or anchor is not None and anchor.text.strip() == quote.strip():
+        return anchor
+    hits = [line for line in anchors.values() if line.text.strip() == quote.strip()]
+    for narrower in (lambda line: line.path == path and line.side == side, lambda line: line.path == path,
+                     lambda line: True):
+        found = [line for line in hits if narrower(line)]
+        if found:
+            return found[0] if len(found) == 1 else anchor
+    return anchor
+
+
 def _validate(item, anchors, refs, config, source, *, formal=False):
     if not isinstance(item, dict):
         raise FindingError("invalid_finding")
@@ -240,6 +276,8 @@ def _validate(item, anchors, refs, config, source, *, formal=False):
             raise FindingError("invalid_diff_line")
         path, side = _text(item, "path", 1024, strip=False), _text(item, "side", 5)
         anchor = anchors.get((path, side, item["line"]))
+        if config.repair_findings:
+            anchor = _relocate(anchor, path, side, item.get("quote"), anchors)
     if anchor is None:
         raise FindingError("unknown_diff_anchor")
     if not config.anchored_evidence and _text(item, "quote", config.chunk_chars) != anchor.text.strip():
@@ -297,7 +335,8 @@ def _json_answer(content):
         raise ModelError("Malformed review JSON") from None
 
 
-def _result(content, anchors, refs, config, source, *, formal=False):
+def _result(content, anchors, refs, config, source, *, formal=False, failures=None):
+    """`failures`, when given, receives (finding, reason code) for each rejected finding."""
     obj = _json_answer(content)
     findings = obj.get("findings") if isinstance(obj, dict) else None
     if not isinstance(findings, list) or len(findings) > 20:
@@ -308,6 +347,8 @@ def _result(content, anchors, refs, config, source, *, formal=False):
             issue = _validate(item, anchors, refs, config, source, formal=formal)
         except FindingError as exc:
             rejected[str(exc)] += 1
+            if failures is not None:
+                failures.append((item, str(exc)))
         else:
             if issue is None:
                 filtered += 1
@@ -397,14 +438,20 @@ class _Explorer:
 
 
 def _request(model, system, data, config, provider, parse, schema, deadline=None, explorer=None, *,
-             ref_prefix="repo"):
-    """One answer from the model. `parse(content, refs)` gets the references read while exploring."""
+             ref_prefix="repo", repair=None):
+    """One answer from the model. `parse(content, refs)` gets the references read while exploring.
+
+    `data` may be a function of the session, to let it read files first. `repair(refs)` returns the request that
+    corrects rejected findings (system, data, schema) and how to merge its answer, or None when nothing needs it.
+    """
     started = time.perf_counter()
     replies = []
     retried = False
+    repaired = 0
     session = Session(explorer.repository, prefix=ref_prefix) if explorer else None
+    data = data(session) if callable(data) else data
 
-    def ask(system, data, tools=None):
+    def ask(system, data, tools=None, schema=schema):
         nonlocal retried
         while True:
             try:
@@ -448,6 +495,15 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
                 session.fallback = str(exc)
         else:
             issues, rejected, filtered = parse(ask(system, data).content, {})
+        if repair and (correction := repair(session.refs if session else {})):
+            again_system, again_data, again_schema, merge = correction
+            try:
+                before = rejected.total()
+                issues, rejected, filtered = merge(ask(again_system, again_data, schema=again_schema).content,
+                                                   issues, rejected, filtered)
+                repaired = before - rejected.total()
+            except ModelError:
+                pass  # The first answer stands, with its rejections counted.
         error = None
     except ModelError as exc:
         issues, rejected, filtered = [], Counter(), 0
@@ -456,7 +512,7 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
         session.turns = len(replies)
     ended = time.perf_counter()
     return (issues, rejected, filtered, _combined(replies), error, round((ended - started) * 1000, 1), started, ended,
-            session)
+            session, repaired)
 
 
 # How a provider answers a request whose tools, or replayed conversation, it does not accept.
@@ -488,7 +544,9 @@ def _sum_known(values):
     return sum(values) if all(x is not None for x in values) else None
 
 
-def _aggregate(model, results):
+def _aggregate(model, required, extra=()):
+    """Findings and telemetry of a model. `extra` requests add findings and cost, but failing them loses no coverage."""
+    results = [*required, *extra]
     rows = [row for row in results if row[4] is None]
     usage_in = _sum_known([x[3].input_tokens if x[3] else None for x in results])
     usage_out = _sum_known([x[3].output_tokens if x[3] else None for x in results])
@@ -508,11 +566,14 @@ def _aggregate(model, results):
             "fallbacks": sum(session.fallback is not None for session in sessions),
             "fallback_reasons": sorted({redact(session.fallback)[:160] for session in sessions if session.fallback})}
     return issues, {"provider": model.provider, "model": redact(model.model), **exploration,
-                    "requests": len(results), "failed_requests": len(results) - len(rows),
+                    "requests": len(required), "failed_requests": sum(row[4] is not None for row in required),
+                    **({"extra_requests": len(extra), "failed_extra_requests": sum(row[4] is not None for row in extra)}
+                       if extra else {}),
                     "resolved_models": sorted({redact(x[3].resolved_model) for x in results
                                                if x[3] and x[3].resolved_model}),
                     "errors": sorted({redact(x[4])[:160] for x in results if x[4]}),
                     "rejected": rejected.total(), "rejected_reasons": dict(sorted(rejected.items())),
+                    **({"repaired": repaired} if (repaired := sum(x[9] for x in results)) else {}),
                     "filtered": sum(x[2] for x in rows),
                     "findings": len(issues), "input_tokens": usage_in, "output_tokens": usage_out,
                     "estimated_usd": cost, "billed_usd": round(billed, 10) if billed is not None else None,
@@ -521,14 +582,67 @@ def _aggregate(model, results):
                     "wall_ms": round((max(x[7] for x in results) - min(x[6] for x in results)) * 1000, 1) if results else None}
 
 
-def _review_batch(model, pack, config, provider, deadline=None, *, formal=False, explorer=None):
+def _repair(system, data, anchors, refs, config, source, failures, *, formal):
+    """The correction round for `failures`; a finding that is not corrected keeps its original rejection."""
+    def prepare(read):
+        pending = {number: failure for number, failure in enumerate(failures[:_MAX_REPAIRS], 1)
+                   if isinstance(failure[0], dict)}
+        if not pending:
+            return None
+        payload = {**json.loads(data), "corrections": [{"correction": number, "problem": code, "finding": item}
+                                                       for number, (item, code) in pending.items()]}
+        if read:
+            payload["available_references"] = [
+                {"id": ref.id, "path": ref.path, "start_line": ref.start_line,
+                 "end_line": ref.start_line + ref.text.count("\n")} for ref in read.values()]
+        known = {**refs, **read}
+
+        def merge(content, issues, rejected, filtered):
+            answer = _json_answer(content)
+            rows = answer.get("findings") if isinstance(answer, dict) else None
+            if not isinstance(rows, list):
+                raise ModelError("Invalid review envelope")
+            issues, rejected = list(issues), Counter(rejected)
+            for item in rows:
+                number = item.get("correction") if isinstance(item, dict) else None
+                if type(number) is not int or number not in pending:
+                    continue
+                try:
+                    issue = _validate(item, anchors, known, config, source, formal=formal)
+                except FindingError:
+                    continue
+                rejected[pending.pop(number)[1]] -= 1
+                if issue is None:
+                    filtered += 1
+                else:
+                    issues.append(issue)
+            return issues, +rejected, filtered
+        base, policy = system.split(_POLICY, 1)
+        return (base + _REPAIR_SYSTEM + _POLICY + policy,
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                _finding_schema(config, anchors, correction=True), merge)
+    return prepare
+
+
+_MAX_REPAIRS = 10
+
+
+def _review_batch(model, pack, config, provider, deadline=None, *, formal=False, explorer=None, reported=None):
     system, data, by_location, refs, by_id = pack
+    if reported is not None:
+        base, policy = system.split(_POLICY, 1)
+        system = base + _SECOND_SYSTEM + _POLICY + policy
+        data = json.dumps({**json.loads(data), "already_reported": reported}, ensure_ascii=False, separators=(",", ":"))
+    failures = []
     anchors = by_id if config.anchored_evidence else by_location
     prefix = "explored" if any(key.startswith("repo:") for key in refs) else "repo"
     return _request(model, system, data, config, provider,
-                    lambda content, read: _result(content, anchors, {**refs, **read}, config, model.id, formal=formal),
+                    lambda content, read: _result(content, anchors, {**refs, **read}, config, model.id, formal=formal,
+                                                  failures=failures),
                     _finding_schema(config, anchors) if model.json_schema or explorer else None, deadline, explorer,
-                    ref_prefix=prefix)
+                    ref_prefix=prefix,
+                    repair=_repair(system, data, anchors, refs, config, model.id, failures, formal=formal)
+                    if config.repair_findings else None)
 
 
 def _confirmation(content, candidates, *, anchored=False):
@@ -550,10 +664,40 @@ def _confirmation(content, candidates, *, anchored=False):
     return list(confirmed.values()), Counter({"unconfirmed_by_verifier": declined} if declined else {}), 0
 
 
+_CANDIDATE_READS = 6
+_CANDIDATE_MARGIN = 120
+
+
+def _candidate_files(session, issues):
+    """The code around the candidates in their files after the change, read like any other file."""
+    windows = []
+    for path, line in sorted({(x["path"], x["line"]) for x in issues}):
+        start, end = max(1, line - _CANDIDATE_MARGIN), line + _CANDIDATE_MARGIN
+        if windows and windows[-1][0] == path and start <= windows[-1][2] + 1 and end - windows[-1][1] < MAX_LINES:
+            windows[-1][2] = end
+        else:
+            windows.append([path, start, end])
+    return [session.run("file_read", json.dumps({"file_path": path, "start_line": start, "end_line": end}))
+            for path, start, end in windows[:_CANDIDATE_READS]]
+
+
+def _candidate_payload(batch, issues):
+    """The verifier's input. Most wrong findings are contradicted by their own file: send it without being asked."""
+    def payload(session):
+        content = {"input": batch, "candidates": issues}
+        if session:
+            content["candidate_files"] = _candidate_files(session, issues)
+        return json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+    return payload
+
+
 def _verify_batch(model, pack, issues, config, provider, deadline=None, explorer=None):
     system, data, *_ = pack
     candidates = {x["id"]: x for x in issues}
     prompt = _VERIFY_SYSTEM
+    if explorer:
+        prompt += ("candidate_files shows the code around each candidate after the change. Check the facts a finding "
+                   "states against it first; reject a finding that this code contradicts.\n")
     fields, example = {"id": _STRING}, {"id": "exact candidate id"}
     if config.anchored_evidence:
         prompt = prompt.replace("[path, side, line, kind, text]", "[path, side, line, kind, text, anchor_id]")
@@ -570,11 +714,35 @@ def _verify_batch(model, pack, issues, config, provider, deadline=None, explorer
     schema = _object_schema({"confirmed": _list_schema(_object_schema(fields))})
     prompt += "Return only " + json.dumps({"confirmed": [example]})
     prompt += _POLICY + system.rsplit(_POLICY, 1)[1]
-    payload = json.dumps({"input": json.loads(data), "candidates": issues}, ensure_ascii=False,
-                         separators=(",", ":"))
-    return _request(model, prompt, payload, config, provider,
+    return _request(model, prompt, _candidate_payload(json.loads(data), issues), config, provider,
                     lambda body, _: _confirmation(body, candidates, anchored=config.anchored_evidence), schema, deadline,
                     explorer)
+
+
+def _fact_check_batch(model, pack, issues, config, provider, deadline=None, explorer=None):
+    """review.verify_policy "refute": the row of `_request`, and the refutations with their evidence."""
+    system, data, _, refs, _ = pack
+    candidates = {x["id"]: x for x in issues}
+    prompt = factcheck.SYSTEM
+    if config.anchored_evidence:
+        prompt = prompt.replace("[path, side, line, kind, text]", "[path, side, line, kind, text, anchor_id]")
+    if config.github_suggestions:
+        prompt += ("Set approve_replacement to true only for a confirmed finding whose exact replacement line safely "
+                   "fixes it without other edits or side effects.\n")
+    prompt += factcheck.example(config.github_suggestions) + _POLICY + system.split(_POLICY, 1)[1]
+    batch = json.loads(data)
+    refuted = []
+
+    def parse(content, read):
+        repository = explorer.repository if explorer else None
+        sources = factcheck.code_sources(batch["diff"], [*refs.values(), *read.values()], repository)
+        weak = {x["id"] for x in issues if x["confidence"] < config.min_confidence}
+        kept, disproved, reasons = factcheck.judge(_json_answer(content), candidates, sources, must_confirm=weak)
+        refuted[:] = disproved
+        return kept, Counter(reasons), 0
+    row = _request(model, prompt, _candidate_payload(batch, issues), config, provider, parse,
+                   factcheck.verdict_schema(candidates, config.github_suggestions), deadline, explorer)
+    return row, refuted
 
 
 def _verification(pool, model, packs, issues, config, provider, deadline=None, explorer=None):
@@ -589,9 +757,16 @@ def _verification(pool, model, packs, issues, config, provider, deadline=None, e
                                                             -x["confidence"], x["id"]))[:12]
         checked += len(proposals)
         withheld += len(unique) - len(proposals)
-        jobs.append((index, pool.submit(_verify_batch, model, pack, proposals, config, provider, deadline,
-                                        explorer)))
+        check = _fact_check_batch if config.verify_policy == "refute" else _verify_batch
+        jobs.append((index, pool.submit(check, model, pack, proposals, config, provider, deadline, explorer)))
     completed = {index: job.result() for index, job in jobs}
+    policy = {}
+    if config.verify_policy == "refute":
+        refuted = {x["id"]: x for _, disproved in completed.values() for x in disproved}
+        completed = {index: row for index, (row, _) in completed.items()}
+        policy = {"policy": "refute", "refuted": [refuted[key] for key in sorted(refuted)],
+                  "unproven_ids": sorted({x["id"] for row in completed.values() for x in row[0]
+                                          if x["verdict"] == "unproven"})}
     rows = list(completed.values())
     _, stats = _aggregate(model, rows)
     ids = sorted({x["id"] for row in rows for x in row[0]})
@@ -599,7 +774,38 @@ def _verification(pool, model, packs, issues, config, provider, deadline=None, e
         stats["approved_replacement_ids"] = sorted({x["id"] for row in rows for x in row[0]
                                                      if x["replacement_approved"]})
     return ({**stats, "reviewer": model.id, "checked": checked, "confirmed": len(ids),
-             "confirmed_ids": ids, "withheld": withheld}, completed)
+             "confirmed_ids": ids, "withheld": withheld, **policy}, completed)
+
+
+def _plan(model, batches, config, provider, deadline, pr_text):
+    """The plan of a large change, or None if the request failed, and its row of telemetry."""
+    paths = {line.path for batch in batches for line in batch}
+    found = []
+
+    def parse(content, _):
+        found.append(planning.parse(_json_answer(content), paths))
+        return [], Counter(), 0
+    if deadline is not None:
+        # The plan helps the review; it must not take its time.
+        now = time.perf_counter()
+        deadline = now + (deadline - now) / 4
+    row = _request(model, planning.prompt(), planning.payload(batches, pr_text), config, provider, parse,
+                   planning.SCHEMA, deadline)
+    return (found[0] if found else None), row
+
+
+def _second_round(pool, model, packs, issues, config, provider, deadline, *, formal, explorer):
+    """Review every batch again knowing the first findings: the rows, holding only what is new."""
+    reported = [{key: issue[key] for key in ("path", "side", "line", "category", "title")} for issue in issues[:60]]
+    jobs = [pool.submit(_review_batch, model, pack, config, provider, deadline, formal=formal, explorer=explorer,
+                        reported=reported) for pack in packs]
+    known = {(x["path"], x["side"], x["line"], x["category"]) for x in issues}
+    rows = []
+    for job in jobs:
+        row = job.result()
+        fresh = [x for x in row[0] if (x["path"], x["side"], x["line"], x["category"]) not in known]
+        rows.append((fresh, *row[1:]))
+    return rows
 
 
 def _request_status(row):
@@ -625,6 +831,17 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
     packs = []
     context_trace = []
     models = [] if static_only else [m for m in config.models if mode == "compare" or m.id == config.primary]
+    warnings = list(warnings)
+    large = config.large_changes
+    if not (large and models and batches and eligible_changes(files, config) >= large.min_lines):
+        large = None
+    review_plan, extra = None, []
+    if large and large.plan and len({line.path for batch in batches for line in batch}) + len(batches) > 2:
+        primary = next(m for m in models if m.id == config.primary)
+        review_plan, row = _plan(primary, batches, config, provider, deadline, pr_text if config.include_pr_text else None)
+        extra.append(row)
+        if review_plan is None:
+            warnings.append(f"The change was reviewed without a plan: {row[4]}")
     for batch_number, batch in enumerate(batches, 1):
         if not models:
             break
@@ -649,10 +866,13 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             data["pr"] = redact(pr_text)[:3000]
         if repository:
             data["changed_files"] = repository.changed_files(paths)
+        if review_plan:
+            data["plan"] = planning.for_paths(review_plan, paths)
         answers = lessons.select(answered, batch, config.learn.max_items) if config.learn else []
         if answers:
             data["earlier_answers"] = [x.payload() for x in answers]
-        packs.append((_system(config, rules, relevant, answers), json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+        system = _system(config, rules, relevant, paths, planned=review_plan is not None, answers=answers)
+        packs.append((system, json.dumps(data, ensure_ascii=False, separators=(",", ":")),
                       anchors, {x.id: x for x in relevant}, by_id))
         context_trace.append({
             "batch": batch_number, "diff_paths": paths,
@@ -668,6 +888,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
     results = {"static": _static(scan_lines(files, config), config)}
     stats = {}
     verification = None
+    second = None
     # A single match covers the entire review, including findings in dependent files.
     skip_verification = bool(models and config.verify_paths and not formal) and not any(
         match_path(path, pattern) for file in files for path in (file.path, file.previous_path)
@@ -676,6 +897,8 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
     if repository and packs:
         # Under a deadline each conversation gets a share of it, and keeps a third of that share to answer.
         waves = math.ceil(len(packs) * len(models) / config.max_parallel) + bool(config.verify_with)
+        if large and large.second_round:
+            waves += math.ceil(len(packs) / config.max_parallel)
         seconds = config.deadline / waves * 2 / 3 if config.deadline else 2 * config.timeout
         explorer = _Explorer(repository, config.explore, seconds)
     if models:
@@ -690,7 +913,26 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             completed = {}
             for model in sorted(models, key=lambda m: m.id != config.primary):
                 rows = [job.result() for job in jobs[model.id]]
-                issues, metrics = _aggregate(model, rows)
+                issues, metrics = _aggregate(model, rows, extra if model.id == config.primary else ())
+                if model.id == config.primary and large and large.second_round and packs and all(
+                        row[4] is None for row in rows):
+                    spent = time.perf_counter() - started
+                    if deadline is not None and deadline - time.perf_counter() < 1.5 * spent:
+                        second = {"skipped": "deadline"}
+                    else:
+                        first = {x["id"] for x in issues}
+                        again = _second_round(pool, model, packs, issues, config, provider, deadline, formal=formal,
+                                              explorer=explorer)
+                        issues, metrics = _aggregate(model, rows, [*extra, *again])
+                        for item, row in zip(context_trace, again, strict=True):
+                            item["second_round"] = {"status": _request_status(row),
+                                                    **({"explored": row[8].log} if row[8] else {})}
+                        failed = [row[4] for row in again if row[4] is not None]
+                        second = {"requests": len(again), "failed_requests": len(failed),
+                                  "new_findings": len({x["id"] for x in issues} - first)}
+                        if failed:
+                            warnings.append(f"The second round failed in {len(failed)} of {len(again)} batches: "
+                                            f"{'; '.join(sorted(set(failed)))}")
                 completed[model.id] = issues, metrics, rows
                 if model.id != config.primary or not config.verify_with or skip_verification:
                     continue
@@ -713,7 +955,6 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
     proposed = (results["static"] + results[config.primary] if config.verify_with and models else
                 [item for issues in results.values() for item in issues])
     findings = merge_findings(_confirmed(proposed, verification))
-    warnings = list(warnings)
     for label, metrics in [*stats.items(), *([("verifier", verification)] if verification else [])]:
         if fallbacks := metrics.get("exploration", {}).get("fallbacks"):
             warnings.append(f"{label}: {fallbacks} of {metrics['requests']} batches were reviewed without looking around "
@@ -725,6 +966,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
                 [prompt_version, [(x[0], x[1]) for x in packs], [line.row() for b in batches for line in b]]),
             "coverage": coverage, "models": stats, "candidates": results, "findings": findings,
             "verification": verification, "language": config.language,
+            **({"plan": review_plan} if review_plan else {}), **({"second_round": second} if second else {}),
             **({"verification_skipped": "no_matching_paths"} if skip_verification else {}),
             "private_context": any(r.private for r in refs),
             "context_available": len(refs), "context_used": len(used_refs), "warnings": warnings,
