@@ -182,13 +182,13 @@ menos risco. Todas ficam em `review`, vêm desligadas e funcionam separadas.
 | Opção | O que faz | Cuidado |
 | --- | --- | --- |
 | `verify_files: true` | O verificador recebe o arquivo de cada achado, e não só o diff | Mais texto, só quando há achado |
-| `skip_files: ["tests", "generated"]` | Tira testes, lockfiles e código gerado da revisão por modelo | Um defeito dentro de um teste não é apontado |
+| `skip_files: ["tests", "generated"]` | Tira testes, lockfiles e código gerado da revisão por modelo | Vale só o caminho: código real com esses nomes também fica sem revisão |
 | `compact_diff: true` | Escreve o caminho do arquivo uma vez por lote, e não em cada linha | Muda o formato que o modelo lê |
 | `split_batches: true` | Divide e reenvia o lote que o modelo não conseguiu responder | Até seis chamadas a mais nesse lote |
 | `reuse_unchanged: true` | Mantém, entre pushes do mesmo PR, o resultado dos arquivos que não mudaram | Pode perder um defeito que só outro arquivo revela |
 
 Na simulação com os 50 pushes reais dos PRs deste repositório, com lotes de 3.000
-caracteres, as chamadas caíram 47% com as opções ligadas e 72% quando os lotes
+caracteres, as chamadas caíram 46% com as opções ligadas e 72% quando os lotes
 também dobraram de tamanho. Veja [as medidas e como
 repeti-las](docs/review-quality.md#quanto-cada-push-envia-ao-modelo).
 
@@ -215,6 +215,9 @@ avisado para não cobrar testes que não viu. Um PR só de testes é revisado
 normalmente. As linhas puladas não contam em `max_changed_lines`, e o comentário no
 PR diz quantos arquivos ficaram de fora. Em `approve-reject`, use junto com
 `review.approval`: sem ele, qualquer arquivo fora da revisão suspende o veredito.
+Com ele, o PR pode ser aprovado sem que ninguém leia esses arquivos, e quem abre o PR
+escolhe os nomes: código colocado em `generated/` ou `tests/` passa sem revisão. Se
+isso for um risco no projeto, exija revisão humana nesses caminhos.
 
 **Lotes maiores.** Cada lote repete as instruções, por isso lotes maiores custam
 menos por linha. O risco é o modelo não responder: alguns gastam toda a saída
@@ -237,7 +240,8 @@ seguinte, só voltam ao modelo:
 - os que tiveram algum achado, mesmo que o verificador o tenha descartado, e os que
   não foram lidos por inteiro;
 - os que testam, importam ou usam um nome (de quatro letras ou mais) declarado em um
-  arquivo que mudou.
+  arquivo que mudou. Só contam as declarações que aparecem no diff sem recuo: um
+  método de classe, por exemplo, não conta.
 
 A revisão volta a ser completa quando um arquivo sai do PR ou quando mudam a
 configuração, o modo de revisão, a chave ou a versão do CodeMurphy. A checagem de

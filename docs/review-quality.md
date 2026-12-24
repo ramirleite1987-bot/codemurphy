@@ -50,11 +50,11 @@ O comando produz a primeira e a quinta linha da tabela. Cada linha soma uma muda
 | Sem as opções | 985 | 6.127.060 | 23.117 de 34.452 (67%) | 17 de 50 |
 | `skip_files` com testes e gerados | 805 | 5.037.665 | 18.336 de 22.901 (80%) | 12 de 50 |
 | `compact_diff` | 627 | 3.911.881 | 20.348 de 22.901 (89%) | 5 de 50 |
-| `reuse_unchanged` | 526 | 3.271.078 | 20.589 de 22.901 (90%) | 5 de 50 |
-| Lotes de 6.000 caracteres | 271 | 2.404.591 | 20.859 de 22.901 (91%) | 4 de 50 |
-| Até 192.000 caracteres de diff | 298 | 2.659.654 | 22.901 de 22.901 (100%) | 0 de 50 |
+| `reuse_unchanged` | 527 | 3.277.920 | 20.589 de 22.901 (90%) | 5 de 50 |
+| Lotes de 6.000 caracteres | 271 | 2.408.006 | 20.859 de 22.901 (91%) | 4 de 50 |
+| Até 192.000 caracteres de diff | 298 | 2.663.069 | 22.901 de 22.901 (100%) | 0 de 50 |
 
-As linhas cobertas incluem as que mantiveram o resultado de um push anterior. O total cai na segunda linha porque `skip_files` tira da revisão 11.551 linhas de testes e arquivos gerados. Sozinhos, `compact_diff` e `reuse_unchanged` reduzem as chamadas em 17% e 11%. Com os limites padrão (12 lotes de 14.000 caracteres e 80.000 por revisão), as três opções juntas levam de 210 para 125 chamadas e de 3.291.215 para 1.825.502 caracteres.
+As linhas cobertas incluem as que mantiveram o resultado de um push anterior. O total cai na segunda linha porque `skip_files` tira da revisão 11.551 linhas de testes e arquivos gerados. Sozinhos, `compact_diff` e `reuse_unchanged` reduzem as chamadas em 17% e 10%. Com os limites padrão (12 lotes de 14.000 caracteres e 80.000 por revisão), as três opções juntas levam de 210 para 125 chamadas e de 3.291.215 para 1.828.902 caracteres.
 
 Cuidados ao ler esses números:
 

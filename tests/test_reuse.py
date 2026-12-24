@@ -120,6 +120,13 @@ class KeepTests(TestCase):
                 self.assertEqual(kept([self.cart, user, self.other], [changed, user, self.other])[0], ["src/clock.ts"])
                 self.assertEqual(len(kept([self.cart, user], [self.cart, user])[0]), 2)
 
+    def test_a_new_body_counts_even_if_its_declaration_did_not_change(self):
+        def body(value):
+            return parse_patch("src/cart.ts", "@@ -1,3 +1,3 @@\n export function totalPrice(items) {\n-  return 0;\n"
+                               f"+  return {value};\n }}", 2)
+        user = added("src/row.ts", "  show(totalPrice(items));")
+        self.assertEqual(kept([body(1), user, self.other], [body(2), user, self.other])[0], ["src/clock.ts"])
+
     def test_nothing_is_kept_when_a_file_left_the_change(self):
         self.assertEqual(kept([self.cart, self.other], [self.other]), ([], "a file left the change since the last review"))
 

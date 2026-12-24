@@ -44,7 +44,8 @@ def dependents(files, changed):
     by_subject = {}
     for file in changed:
         by_subject.setdefault(subject(file.path), []).append(file.path)
-    declared = {match[1] for file in changed for line in file.lines if line.changed and (match := _DECLARED.match(line.text))}
+    # An unchanged declaration counts too: the change may be in its body.
+    declared = {match[1] for file in changed for line in file.lines if (match := _DECLARED.match(line.text))}
 
     def depends(file):
         name = subject(file.path)
