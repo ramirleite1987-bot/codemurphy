@@ -20,6 +20,23 @@ SEVERITIES = ("low", "medium", "high", "critical")
 RUNNERS = ("github", "vps", "vps-review")
 # What a finding needs from the second reviewer to be published (review.verify_policy).
 VERIFY_POLICIES = ("confirm", "refute")
+# Kinds of files review.skip_files keeps away from the models, by path; the first kind that matches counts. Names that
+# source code also uses ("spec", "fixtures", "build", "dist") are not here: a project can put them in review.exclude.
+SKIP_FILES = {
+    "generated": ("**/package-lock.json", "**/npm-shrinkwrap.json", "**/yarn.lock", "**/pnpm-lock.yaml", "**/bun.lock",
+                  "**/deno.lock", "**/Cargo.lock", "**/poetry.lock", "**/uv.lock", "**/pdm.lock", "**/Pipfile.lock",
+                  "**/Gemfile.lock", "**/composer.lock", "**/go.sum", "**/gradle.lockfile", "**/packages.lock.json",
+                  "**/Podfile.lock", "**/Package.resolved", "**/pubspec.lock", "**/mix.lock", "**/flake.lock",
+                  "**/.terraform.lock.hcl", "**/*.min.js", "**/*.min.css", "**/*.js.map", "**/*.css.map", "**/*.snap",
+                  "**/__snapshots__/**", "**/__generated__/**", "**/generated/**", "**/*.generated.*", "**/*.gen.*",
+                  "**/*_generated.*", "**/*.pb.go", "**/*.pb.cc", "**/*.pb.h", "**/*_pb2.py", "**/*_pb2.pyi",
+                  "**/*_pb2_grpc.py", "**/*_pb.js", "**/*_pb.ts", "**/*_pb.d.ts", "**/*.g.dart", "**/*.freezed.dart",
+                  "**/*.g.cs", "**/*.designer.cs", "**/node_modules/**", "**/third_party/**", "vendor/**"),
+    "tests": ("**/tests/**", "**/test/**", "**/__tests__/**", "**/__mocks__/**", "**/__fixtures__/**", "**/testdata/**",
+              "**/e2e/**", "**/*.test.*", "**/*.spec.*", "**/*.e2e.*", "**/*.cy.*", "**/conftest.py", "**/test_*.py",
+              "**/*_test.py", "**/*_test.go", "**/*_test.rb", "**/*_spec.rb", "**/*_test.dart", "**/*_test.exs",
+              "**/*Test.java", "**/*Tests.java", "**/*Test.kt", "**/*Test.php", "**/*Tests.cs", "**/*Tests.swift"),
+}
 # GitHub review modes the caller workflow can pass to the Action (workflow.review_mode).
 WORKFLOW_REVIEW_MODES = ("comment", "approve-reject")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}/[A-Za-z0-9_.-]{1,100}\Z")
@@ -91,11 +108,18 @@ def sensitive_path(path):
             name.endswith((".pem", ".p12", ".pfx", ".key", ".keystore")))
 
 
-def match_path(path, pattern):
+def _path_regex(pattern):
     """* stays inside a segment; ** can span segments, including zero."""
     pieces = re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
     replacements = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
-    return bool(re.fullmatch("".join(replacements.get(p, re.escape(p)) for p in pieces), path))
+    return "".join(replacements.get(p, re.escape(p)) for p in pieces)
+
+
+def match_path(path, pattern):
+    return bool(re.fullmatch(_path_regex(pattern), path))
+
+
+_SKIP_PATHS = {kind: re.compile("|".join(map(_path_regex, patterns))) for kind, patterns in SKIP_FILES.items()}
 
 
 # Reasoning effort a model may be asked for. Reasoning tokens count against
@@ -247,6 +271,16 @@ class Config:
     approval: Approval | None = None
     # GitHub only: show the reviewer what maintainers replied to its earlier findings (None: off).
     learn: Learn | None = None
+    # The verifier reads the files of the findings it checks, without letting the whole review look around.
+    verify_files: bool = False
+    # Kinds of files (SKIP_FILES) the models do not review; the credential check still reads them.
+    skip_files: tuple[str, ...] = ()
+    # Name each file of a batch once, instead of in every line of its diff.
+    compact_diff: bool = False
+    # Review a batch in halves when the model gives no answer to the whole.
+    split_batches: bool = False
+    # GitHub only: keep the result of files that did not change since the last review of the same PR.
+    reuse_unchanged: bool = False
 
     def excluded(self, path):
         return (sensitive_path(path) or
@@ -255,6 +289,11 @@ class Config:
 
     def explicitly_excluded(self, path):
         return any(match_path(path, pattern) for pattern in self.exclude)
+
+    def skipped(self, path):
+        """Which kind of review.skip_files a path is, or None."""
+        return next((kind for kind, paths in _SKIP_PATHS.items() if kind in self.skip_files and paths.fullmatch(path)),
+                    None)
 
     def matched_rules(self, paths):
         matches = []
@@ -437,8 +476,8 @@ def load_config(raw=None):
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
                  "max_parallel timeout structured_comments anchored_evidence verify_with verify_paths deadline max_changed_lines "
                  "skip_bots skip_label max_reviews_per_hour github_suggestions approval verify_policy "
-                 "repair_findings group_files checklists large_changes "
-                 "learn_from_replies", "review")
+                 "repair_findings group_files checklists large_changes learn_from_replies "
+                 "verify_files skip_files compact_diff split_batches reuse_unchanged", "review")
     context = obj(raw.get("context", {}), "files linked excerpts python_files explore", "context")
     workflow = obj(raw.get("workflow", {}), "review runner publish review_mode", "workflow")
     workflow_publish = workflow.get("publish", False)
@@ -479,10 +518,16 @@ def load_config(raw=None):
     verify_policy = review.get("verify_policy", "confirm")
     if verify_policy not in VERIFY_POLICIES or "verify_policy" in review and verifier is None:
         raise ConfigError("review.verify_policy must be confirm or refute and requires review.verify_with")
-    flags = {key: review.get(key, False) for key in ("repair_findings", "group_files", "checklists")}
+    flags = {key: review.get(key, False) for key in ("repair_findings", "group_files", "checklists", "verify_files",
+                                                     "compact_diff", "split_batches", "reuse_unchanged")}
     for key, value in flags.items():
         if type(value) is not bool:
             raise ConfigError(f"review.{key} must be a boolean")
+    if flags["verify_files"] and verifier is None:
+        raise ConfigError("review.verify_files requires review.verify_with")
+    skip_files = tuple(array(review.get("skip_files", []), "review.skip_files", len(SKIP_FILES)))
+    if any(kind not in tuple(SKIP_FILES) for kind in skip_files) or len(set(skip_files)) != len(skip_files):
+        raise ConfigError("review.skip_files must list distinct kinds: " + ", ".join(SKIP_FILES))
     categories = tuple(array(review.get("categories", list(RUBRIC)), "categories", len(RUBRIC)))
     if not categories or any(not isinstance(c, str) or c not in RUBRIC for c in categories) or len(set(categories)) != len(categories):
         raise ConfigError("Review categories must be distinct rubric keys")
@@ -547,4 +592,4 @@ def load_config(raw=None):
                   large_changes=_large_changes(review.get("large_changes", False), verifier),
                   workflow_review=workflow_review, workflow_runner=workflow_runner,
                   workflow_publish=workflow_publish, workflow_review_mode=workflow_review_mode, approval=approval,
-                  learn=_learn(review.get("learn_from_replies", False)))
+                  learn=_learn(review.get("learn_from_replies", False)), skip_files=skip_files)

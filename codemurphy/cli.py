@@ -11,15 +11,16 @@ import time
 
 from . import __version__
 from . import approval as approval_gate
-from . import lessons
+from . import lessons, reuse
 from .benchmark import BenchmarkError, evaluate, load_suite, read_json
 from .config import BASE_CONFIG_KEY_ENVS, ConfigError, SEVERITIES, SHA, load_config, repo_name
 from .context import local_refs
 from .dependencies import DependencyError, add_command as add_dependency_command
-from .diff import eligible_changes, from_unified
-from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, Skipped, already_reviewed, can_write,
-                     changed_since, clear_notice, finding_fingerprint, github_refs, last_reviewed_head, post_notice,
-                     publish, recent_comments, review_publisher, reviews_since, scope_to, snapshot)
+from .diff import eligible_changes, from_unified, reviewable
+from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, PullFiles, Skipped, already_reviewed,
+                     can_write, changed_since, clear_notice, finding_fingerprint, github_refs, last_reviewed_head,
+                     own_texts, post_notice, publish, recent_comments, review_publisher, reviews_since, scope_to,
+                     snapshot)
 from .explore import Repository, github_repository
 from .gitlocal import GitError, blob_at, root_of, snapshot as git_snapshot
 from .history import VERDICTS, calibrate, feedback, metrics, record
@@ -106,7 +107,7 @@ def _local(args):
                         source={"kind": "git", "repo": redact(root.name), "base": base, "head": head,
                                 "staged": args.staged}, warnings=warnings,
                         repository=Repository(root, head, files, config, root.name)
-                        if config.explore and not args.static_only else None)
+                        if (config.explore or config.verify_files) and not args.static_only else None)
     _emit(report, args)
     return _status(report, args.fail_on, report["models"], report["findings"])
 
@@ -227,6 +228,15 @@ def _github(args):
         except (GitHubError, AttributeError, KeyError, TypeError) as exc:
             detail = str(exc) if isinstance(exc, GitHubError) else "unexpected GitHub response"
             warnings = [*warnings, f"Replies to earlier findings unavailable: {detail}"]
+    memory = kept = reused = None
+    if config.reuse_unchanged and args.publish and not static_only and args.mode == "primary" and not args.incremental:
+        key = next(m.api_key_env for m in config.models if m.id == config.primary)
+        try:
+            memory = reuse.Memory(os.getenv(key or ""), pr.repo, pr.number, config, refs, formal=formal)
+        except ValueError as exc:
+            warnings = [*warnings, f"{exc}; every file was reviewed"]
+        else:
+            kept, reused = _keep(api, pr, config, memory, publisher)
     with ExitStack() as cleanup:
         repository = None
         if config.explore and not static_only:
@@ -235,15 +245,23 @@ def _github(args):
             except (GitError, OSError):
                 warnings = [*warnings, "The repository could not be fetched, so the review saw only the diff and the "
                                        "configured context"]
+        if repository is None and config.verify_files and not static_only:
+            repository = PullFiles(api, pr, config)
         report = run_review(config, review_files, refs, mode=args.mode, static_only=static_only, formal=formal,
                             pr_text=pr.text, source={"kind": "github", "repo": pr.repo, "pr": pr.number,
                                                      "base": pr.base, "head": pr.head},
-                            warnings=warnings, repository=repository, answered=answered)
+                            warnings=warnings, repository=repository, answered=answered, kept=kept)
+    if isinstance(repository, PullFiles) and (problems := repository.problems()):
+        report["warnings"].append(f"The verifier could not read every file with a finding: {'; '.join(problems)}")
     report["review_mode"] = args.review_mode
     if scope is not None:
         report["incremental"] = scope
     if limited is not None:
         report["limited"] = limited
+    state = None
+    if memory:
+        report["reuse"] = reused
+        state = memory.write(pr.head, reviewable(pr.files, config)[0], report["clean_files"], time.time())
     if pr.diff_base is not None:
         report["source"]["diff_base"] = pr.diff_base
     if config.approval is not None:
@@ -263,7 +281,7 @@ def _github(args):
             try:
                 report["publication"] = publish(api, pr, report, config, publisher=publisher,
                                                 scope=args.publish_scope, review_mode=args.review_mode,
-                                                skip_empty=args.only_findings)
+                                                skip_empty=args.only_findings, state=state)
             except PublicationWithheld as exc:
                 code = 2
                 report["publication"] = f"withheld: {exc}"
@@ -274,7 +292,7 @@ def _github(args):
                 report["warnings"].append(str(exc))
         if withheld and not (pr.target is not None and pr.target.draft):
             warning = _notify(api, pr, notice_reasons(report, config.language, fallback=withheld), config, publisher,
-                              findings=len(findings))
+                              findings=len(findings), state=state)
         elif report["publication"].startswith(("posted", "already-posted")):
             warning = _notify(api, pr, None, config, publisher)
         else:
@@ -292,14 +310,25 @@ def _run_url():
     return None
 
 
-def _notify(api, pr, reasons, config, publisher, *, findings=0):
+def _keep(api, pr, config, memory, publisher):
+    """The paths whose earlier result stands (review.reuse_unchanged), and what the report says about them."""
+    try:
+        earlier = memory.read(own_texts(api, pr, review_publisher(api, publisher)))
+    except (GitHubError, AttributeError, KeyError, TypeError) as exc:
+        detail = str(exc) if isinstance(exc, GitHubError) else "unexpected GitHub response"
+        return frozenset(), {"since": None, "reason": f"the earlier result could not be read: {detail}"}
+    kept, reason = memory.keep(reviewable(pr.files, config)[0], earlier)
+    return kept, {"since": earlier.head if earlier else None, "reason": reason}
+
+
+def _notify(api, pr, reasons, config, publisher, *, findings=0, state=None):
     """Tell the PR that a commit got no review, or with `reasons` None that it now has one. Never changes the result."""
     try:
         if reasons is None:
             clear_notice(api, pr, publisher=publisher, language=config.language)
         else:
             post_notice(api, pr, reasons, publisher=publisher, language=config.language, run_url=_run_url(),
-                        findings=findings)
+                        findings=findings, state=state)
     except (GitHubError, AttributeError, KeyError, TypeError, ValueError) as exc:
         detail = str(exc) if isinstance(exc, GitHubError) else "unexpected GitHub response"
         return f"The notice on the PR could not be updated: {detail}"

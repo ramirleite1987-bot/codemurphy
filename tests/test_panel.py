@@ -218,7 +218,8 @@ class MetricsTests(unittest.TestCase):
         summary = queries["summary"]
         self.assertIn("quantile(0.95)(toFloat(properties.duration_ms))", summary)
         self.assertIn("quantile(0.95)(toFloat(properties.wall_ms))", queries["models"])
-        self.assertIn("sum(toFloat(properties.reviewed_lines))", summary)
+        # Lines whose earlier result was kept are covered too; events before 0.17.0 do not have them.
+        self.assertIn("sum(toFloat(properties.reviewed_lines) + coalesce(toFloat(properties.reused_lines), 0))", summary)
         self.assertIn("nullIf(sum(toFloat(properties.eligible_lines)), 0)", summary)
         self.assertIn("nullIf(sum(toFloat(properties.requests)), 0)", queries["models"])
         for prop in ("verification_checked", "verification_confirmed"):

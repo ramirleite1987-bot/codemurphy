@@ -47,6 +47,9 @@ def json_request(url, *, headers=None, method="GET", body=None, timeout=30, limi
         wait = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
         raise RequestError(f"HTTP {exc.code}", exc.code, reason,
                            int(wait) if wait.isascii() and wait.isdigit() and len(wait) < 8 else None) from None
+    except TimeoutError:
+        # The request arrived and nothing came back; a connection that cannot be opened is a URLError.
+        raise RequestError("Network or TLS error", reason="timeout") from None
     except (URLError, OSError, http.client.HTTPException, ValueError):
         raise RequestError("Network or TLS error") from None
     if len(raw) > limit:

@@ -40,10 +40,10 @@ class Api(FakeGitHub):
 
 
 class NoticeTests(TestCase):
-    def run_cli(self, *, lines=1, conversation=(), reviews=(), draft=False, refuse=False, reply=CLEAN, flags=("--publish",),
-                **review):
-        files = [entry(lines=lines)]
-        api = Api({PREFIX: pull(draft=draft), compare_path(BASE): comparison(BASE, files),
+    def run_cli(self, *, lines=1, files=None, conversation=(), reviews=(), draft=False, refuse=False, reply=CLEAN,
+                flags=("--publish",), **review):
+        files = files or [entry(lines=lines)]
+        api = Api({PREFIX: pull(count=len(files), draft=draft), compare_path(BASE): comparison(BASE, files),
                    PREFIX + "/reviews?per_page=100&page=1": list(reviews),
                    THREAD + "?per_page=100&page=1": list(conversation)})
         api.notices, api.refuse = [], refuse

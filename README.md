@@ -152,8 +152,8 @@ e uma refutação sem essa linha é ignorada. Achados abaixo de `min_confidence`
 só chegam ao verificador em `approve-reject`, continuam exigindo confirmação. O
 relatório traz `verification.refuted` (motivo e linha) e `verification.unproven_ids`.
 Use `"confirm"` para publicar menos achados errados e `"refute"` para perder menos
-achados corretos. Com `context.explore`, o verificador recebe também o código em
-volta de cada achado, nas duas políticas.
+achados corretos. Com `context.explore` ou `verify_files`, o verificador recebe
+também o arquivo de cada achado, nas duas políticas.
 
 Definir `verify_policy` também permite usar em `verify_with` o mesmo modelo do
 principal, com outro `id`. É uma segunda leitura, não uma opinião independente, e
@@ -172,6 +172,90 @@ sobre os arquivos dele, úteis para riscos que atravessam lotes. A segunda rodad
 relê os lotes sabendo o que já foi apontado, exige `verify_with` e é pulada quando
 falta prazo. Se uma dessas etapas falhar, a revisão segue com um aviso. As
 chamadas aparecem em `models.<id>.extra_requests`.
+
+### Conferir no arquivo e gastar menos
+
+A primeira opção abaixo reduz alarmes falsos. As outras reduzem as chamadas e o
+texto que vai para o modelo; `split_batches` faz isso ao permitir lotes maiores com
+menos risco. Todas ficam em `review`, vêm desligadas e funcionam separadas.
+
+| Opção | O que faz | Cuidado |
+| --- | --- | --- |
+| `verify_files: true` | O verificador recebe o arquivo de cada achado, e não só o diff | Mais texto, só quando há achado |
+| `skip_files: ["tests", "generated"]` | Tira testes, lockfiles e código gerado da revisão por modelo | Vale só o caminho: código real com esses nomes também fica sem revisão |
+| `compact_diff: true` | Escreve o caminho do arquivo uma vez por lote, e não em cada linha | Muda o formato que o modelo lê |
+| `split_batches: true` | Divide e reenvia o lote que o modelo não conseguiu responder | Até seis chamadas a mais nesse lote |
+| `reuse_unchanged: true` | Mantém, entre pushes do mesmo PR, o resultado dos arquivos que não mudaram | Pode perder um defeito que só outro arquivo revela |
+
+Na simulação com os 50 pushes reais dos PRs deste repositório, com lotes de 3.000
+caracteres, as chamadas caíram 46% com as opções ligadas e 72% quando os lotes
+também dobraram de tamanho. Veja [as medidas e como
+repeti-las](docs/review-quality.md#quanto-cada-push-envia-ao-modelo).
+
+**Conferir no arquivo.** Muitos achados errados são desmentidos pelo próprio
+arquivo, fora do trecho que aparece no diff. Com `verify_files`, que exige
+`verify_with`, o verificador recebe no mesmo pedido o arquivo de cada achado como
+ele fica depois da mudança. Arquivos de até 500 linhas e 24.000 caracteres vão
+inteiros. Dos maiores, vão até 120 linhas de cada lado do achado e o começo do
+arquivo. Vão também as linhas do PR que usam os nomes citados no achado. O pedido
+cresce em até cerca de 60.000 caracteres, sem nenhuma chamada a mais. No GitHub, os
+arquivos são lidos pela API no commit revisado, só quando há achado e sem baixar o
+repositório; basta `contents: read`. Credenciais e `review.exclude` continuam de
+fora, mas o provedor do verificador passa a receber código que não está no diff. Se
+um arquivo não puder ser lido, a conferência segue com o diff e um aviso.
+
+**Pular testes e gerados.** `"generated"` cobre lockfiles, arquivos minificados,
+snapshots e nomes como `*.gen.*` e `*.pb.go`. `"tests"` cobre pastas como `tests/`
+e `__tests__/` e nomes como `*.test.*`, `*.spec.*`, `test_*.py` e `*_test.go`. A
+lista completa está em `SKIP_FILES`, em
+[`codemurphy/config.py`](codemurphy/config.py). Nomes que código de produção
+também usa, como as pastas `dist/`, `fixtures/` e `spec/`, ficam por conta de
+`review.exclude`. A checagem de credenciais continua lendo tudo, e o modelo é
+avisado para não cobrar testes que não viu. Um PR só de testes é revisado
+normalmente. As linhas puladas não contam em `max_changed_lines`, e o comentário no
+PR diz quantos arquivos ficaram de fora. Em `approve-reject`, use junto com
+`review.approval`: sem ele, qualquer arquivo fora da revisão suspende o veredito.
+Com ele, o PR pode ser aprovado sem que ninguém leia esses arquivos, e quem abre o PR
+escolhe os nomes: código colocado em `generated/` ou `tests/` passa sem revisão. Se
+isso for um risco no projeto, exija revisão humana nesses caminhos.
+
+**Lotes maiores.** Cada lote repete as instruções, por isso lotes maiores custam
+menos por linha. O risco é o modelo não responder: alguns gastam toda a saída
+raciocinando e devolvem uma resposta vazia. Com `split_batches`, o lote que voltou
+vazio, foi cortado no limite de saída ou passou do `timeout` é dividido ao meio, até
+duas vezes, enquanto houver tempo no `deadline`. Na verificação, a divisão é por
+achado, e um achado sozinho é conferido de novo sem o arquivo. Erros como HTTP 429
+não dividem nada. Com `compact_diff`, cabem cerca de 50% mais linhas no mesmo
+`chunk_chars`. Suba `chunk_chars` aos poucos, por exemplo de 3.000 para 6.000, e
+confira `split_batches` e `failed_requests` em `models.<id>`: muitos lotes divididos
+indicam que o tamanho passou do que o modelo aguenta.
+
+**Reaproveitar entre pushes.** Vale nas revisões publicadas no GitHub, em
+`approve-reject` e em `comment` com `incremental: 'false'`. Cada revisão termina
+com uma linha oculta que diz quais arquivos foram lidos por inteiro sem nenhum
+achado (os abaixo de `min_severity` ou `min_confidence` não contam). No push
+seguinte, só voltam ao modelo:
+
+- os arquivos que mudaram;
+- os que tiveram algum achado, mesmo que o verificador o tenha descartado, e os que
+  não foram lidos por inteiro;
+- os que testam, importam ou usam um nome (de quatro letras ou mais) declarado em um
+  arquivo que mudou. Só contam as declarações que aparecem no diff sem recuo: um
+  método de classe, por exemplo, não conta.
+
+A revisão volta a ser completa quando um arquivo sai do PR ou quando mudam a
+configuração, o modo de revisão, a chave ou a versão do CodeMurphy. A checagem de
+credenciais sempre lê tudo. Executar de novo no mesmo commit continua do que faltou,
+então um PR que não coube em `max_batches` pode ser coberto em mais de uma execução.
+O comentário no PR diz quantos arquivos mantiveram o resultado e de qual commit.
+
+A linha oculta não traz caminhos nem código, só resumos criptográficos assinados
+com uma chave derivada da credencial do modelo principal, que precisa ter 20
+caracteres ou mais. Nada fica guardado fora do GitHub. Execuções canceladas,
+rascunhos em `approve-reject` e `--only-findings` sem achados não guardam resultado.
+Há dois riscos: um defeito causado por outro arquivo sem que o diff mostre a ligação
+entre eles, e a falta de uma segunda leitura para o que passou despercebido na
+primeira.
 
 ### Contexto automático em Python
 
@@ -334,7 +418,8 @@ real: um lote de 3000 caracteres pode gastar de 30 a 40 mil tokens antes da
 resposta. Por isso o exemplo usa lotes pequenos (`chunk_chars: 3000`),
 `max_output_tokens: 64000` (o teto é 128000) e `timeout: 300`. Com tetos menores,
 a Cline devolve HTTP 500 com "empty response content". Cada lote leva de 1 a 3
-minutos.
+minutos. Para testar lotes maiores, ligue antes
+[`split_batches`](#conferir-no-arquivo-e-gastar-menos).
 
 Para usar a assinatura [OpenCode Go](https://opencode.ai/docs/go/), use
 `"provider": "opencode-go"` com o ID do modelo (por exemplo `glm-5.3`) e passe a
@@ -352,7 +437,9 @@ e [o guia de hospedagem e credenciais](docs/hosting.md). O workflow piloto
 
 No modo `comment` com publicação e sem `fail-on`, a Action revisa só os arquivos do PR alterados desde a
 última revisão do CodeMurphy e não repete comentários já publicados. Use
-`incremental: 'false'` para revisar o PR inteiro sempre. Veja [modos de
+`incremental: 'false'` para revisar o PR inteiro sempre. Em `approve-reject`, o
+veredito vale para o PR inteiro; para não reenviar o que não mudou, use
+[`reuse_unchanged`](#conferir-no-arquivo-e-gastar-menos). Veja [modos de
 revisão](docs/review-modes.md).
 
 ### Revisão rápida e sem repetição
@@ -365,7 +452,8 @@ Para manter a revisão curta e evitar reprocessar o mesmo PR, configure em
   com menos de 5 segundos sobrando. `0` (padrão) desliga.
 - `max_changed_lines`: acima desse total de linhas alteradas, o PR recebe só
   a checagem determinística e o resumo explica por quê. Arquivos fora de
-  `include` ou em `exclude` (lockfiles, snapshots) não entram na conta.
+  `include`, em `exclude` ou em `skip_files` (lockfiles, snapshots) não entram na
+  conta.
 - `skip_bots`: pula PRs abertos por contas de bot (Dependabot, Renovate).
 - `skip_label`: pula PRs com esse rótulo, por exemplo `skip-codemurphy`.
 - `max_reviews_per_hour`: no máximo essa quantidade de revisões publicadas
