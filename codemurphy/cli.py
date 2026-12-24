@@ -232,7 +232,7 @@ def _github(args):
     if config.reuse_unchanged and args.publish and not static_only and args.mode == "primary" and not args.incremental:
         key = next(m.api_key_env for m in config.models if m.id == config.primary)
         try:
-            memory = reuse.Memory(os.getenv(key or ""), pr.repo, pr.number, config, refs)
+            memory = reuse.Memory(os.getenv(key or ""), pr.repo, pr.number, config, refs, formal=formal)
         except ValueError as exc:
             warnings = [*warnings, f"{exc}; every file was reviewed"]
         else:

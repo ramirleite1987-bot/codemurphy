@@ -348,11 +348,13 @@ class GitHubTests(TestCase):
         pr.reviews[0]["user"]["login"] = "contributor"
         self.assertEqual(len(pr.run(SECOND, [self.a, self.b]).sent), 2)
 
-    def test_comment_mode_keeps_results_too(self):
-        pr = Pr(**SMALL, approval=None)
+    def test_comment_mode_keeps_results_too_but_not_for_a_verdict(self):
+        pr = Pr(**SMALL)
         pr.run(FIRST, [self.a, self.b], mode="comment", bad=["src/border.py"])
         result = pr.run(SECOND, [self.a, self.b, self.c], mode="comment")
         self.assertEqual((result.review["event"], result.sent), ("COMMENT", ["src/border.py", "src/corner.py"]))
+        result = pr.run(THIRD, [self.a, self.b, self.c])
+        self.assertEqual((result.review["event"], len(result.sent)), ("APPROVE", 3))
 
     def test_other_runs_stay_as_they_were(self):
         files = [self.a, self.b]

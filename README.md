@@ -236,13 +236,14 @@ seguinte, só voltam ao modelo:
 - os arquivos que mudaram;
 - os que tiveram algum achado, mesmo que o verificador o tenha descartado, e os que
   não foram lidos por inteiro;
-- os que testam, importam ou usam um nome declarado em um arquivo que mudou.
+- os que testam, importam ou usam um nome (de quatro letras ou mais) declarado em um
+  arquivo que mudou.
 
 A revisão volta a ser completa quando um arquivo sai do PR ou quando mudam a
-configuração, a chave ou a versão do CodeMurphy. A checagem de credenciais sempre
-lê tudo. Executar de novo no mesmo commit continua do que faltou, então um PR que
-não coube em `max_batches` pode ser coberto em mais de uma execução. O comentário no
-PR diz quantos arquivos mantiveram o resultado e de qual commit.
+configuração, o modo de revisão, a chave ou a versão do CodeMurphy. A checagem de
+credenciais sempre lê tudo. Executar de novo no mesmo commit continua do que faltou,
+então um PR que não coube em `max_batches` pode ser coberto em mais de uma execução.
+O comentário no PR diz quantos arquivos mantiveram o resultado e de qual commit.
 
 A linha oculta não traz caminhos nem código, só resumos criptográficos assinados
 com uma chave derivada da credencial do modelo principal, que precisa ter 20

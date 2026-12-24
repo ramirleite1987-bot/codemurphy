@@ -30,12 +30,15 @@ class Earlier(NamedTuple):
 
 
 class Memory:
-    """Writes and reads the line of one PR, for one configuration and version: any other review starts from zero."""
+    """Writes and reads the line of one PR, for one configuration and version: any other review starts from zero.
 
-    def __init__(self, secret, repo, number, config, refs=()):
+    A comment never counts for a verdict (`formal`), which also looks into serious findings of low confidence.
+    """
+
+    def __init__(self, secret, repo, number, config, refs=(), *, formal=False):
         if len(secret or "") < MIN_SECRET:
             raise ValueError(f"review.reuse_unchanged needs a model credential of {MIN_SECRET} characters or more")
-        scope = [repo.casefold(), number, config_fingerprint(config), __version__]
+        scope = [repo.casefold(), number, formal, config_fingerprint(config), __version__]
         self._key = hmac.digest(secret.encode(), json.dumps(scope).encode(), "sha256")
         # A file is judged with the project context that applies to it.
         self._refs = [(ref.applies_to, self._hash(32, ref.id, ref.path, ref.start_line, ref.text)) for ref in refs]
