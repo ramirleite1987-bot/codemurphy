@@ -28,6 +28,10 @@
     "max_batches": 12,
     "timeout": 240,
     "deadline": 480,
+    "repair_findings": true,
+    "group_files": true,
+    "checklists": true,
+    "large_changes": {"min_lines": 300, "plan": true, "second_round": true},
     "instructions": "Abra o título com a falha observável. Para o mesmo exemplo de entrada, mostre o que acontecia antes e depois. Dê a menor correção e um teste com resultado esperado. Evite repetir o título nos demais campos.",
     "rules": [
       {
