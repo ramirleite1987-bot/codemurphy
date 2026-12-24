@@ -258,6 +258,8 @@ def markdown(report, *, summary=False, issues=None):
         for model, stats in report["models"].items():
             if stats["errors"]:
                 lines.append(f"\n{plain(model)}: {', '.join(plain(x) for x in stats['errors'])}.")
+            if split := stats.get("split_batches"):
+                lines.append(f"\n{plain(model)}: {split} batch(es) got no answer as a whole and were reviewed in smaller parts.")
             if reasons := stats.get("rejected_reasons"):
                 labels = ", ".join(f"{plain(reason)}: {count}" for reason, count in reasons.items())
                 lines.append(f"\n{plain(model)} rejected findings: {labels}.")

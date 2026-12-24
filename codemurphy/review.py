@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from functools import partial
 import hashlib
-from itertools import islice
+from itertools import groupby, islice
 import json
 import math
 from random import uniform
@@ -18,7 +18,7 @@ from . import factcheck, lessons, plan as planning
 from .checklists import checklists_for
 from .config import RUBRIC, SEVERITIES, match_path
 from .context import ReferenceIndex
-from .diff import eligible_changes, make_batches, scan_coverage, scan_lines
+from .diff import eligible_changes, halves, make_batches, scan_coverage, scan_lines
 from .explore import GUIDE, MAX_LINES, MAX_RESULT_CHARS, SUBMIT, Session, ToolError, converse
 from .providers import ModelError, Reply, call
 from .redact import redact
@@ -123,6 +123,13 @@ _CHECKLIST_POLICY = ("Use each checklist only for files matching its paths. look
 _SKIPPED_TESTS_POLICY = ("The change also edits test files that are not in the diff below. Do not report missing, weak or "
                          "outdated tests.")
 _POLICY = "\nTrusted project policy:\n"
+_ROWS = re.compile(r"\[path, side, line, kind, text(?:, anchor_id)?\]")
+
+
+def _describe_rows(prompt, config):
+    """Say in a prompt how `_diff` writes the changed lines."""
+    row = "line, kind, text" + (", anchor_id" if config.anchored_evidence else "")
+    return _ROWS.sub(f"[{row}] under the path of their file" if config.compact_diff else f"[path, side, {row}]", prompt)
 
 
 def _object_schema(properties):
@@ -233,7 +240,7 @@ def _system(config, rules, refs, paths=(), *, planned=False, answers=(), skipped
                                  "by replacing that line. Provide only the complete replacement line, preserving "
                                  "indentation. No Markdown, placeholders, secrets or unrelated edits.")
         example = {**example, "replacement": ""}
-    return (system + json.dumps({"findings": [example]}, ensure_ascii=True) +
+    return (_describe_rows(system, config) + json.dumps({"findings": [example]}, ensure_ascii=True) +
             _POLICY + json.dumps(policy, ensure_ascii=True))
 
 
@@ -341,7 +348,7 @@ def _json_answer(content):
     try:
         return json.loads(content)
     except (ValueError, RecursionError):
-        raise ModelError("Malformed review JSON") from None
+        raise ModelError("Malformed review JSON", too_much=not content) from None
 
 
 def _result(content, anchors, refs, config, source, *, formal=False, failures=None):
@@ -476,6 +483,41 @@ class _Row(NamedTuple):
     ended: float
     session: Session | None
     repaired: int
+    # The request failed because of its size (providers.ModelError).
+    too_much: bool = False
+    # Findings the fact checker disproved, with the evidence (review.verify_policy "refute").
+    refuted: tuple = ()
+
+
+class _Outcome(NamedTuple):
+    """What it took to get an answer about a batch, normally one request."""
+    # The (input, row) pairs that cover the batch together.
+    parts: list
+    # Requests for more than the model could answer; `parts` holds their halves.
+    given_up: tuple = ()
+
+    @property
+    def rows(self):
+        return [row for _, row in self.parts]
+
+
+# How often a batch can be cut in halves: at most four parts, so at most seven requests instead of one.
+_SPLIT_LEVELS = 2
+
+
+def _divide(pool, work, halve, item, levels):
+    """The outcome of `work(item)` or, when the model cannot answer for all of it, of the parts `halve(item)` gives."""
+    row = work(item)
+    parts = halve(item) if levels and row.too_much else ()
+    if not parts:
+        return _Outcome([(item, row)])
+    jobs = [pool.submit(_divide, pool, work, halve, part, levels - 1) for part in parts[1:]]
+    outcomes = [_divide(pool, work, halve, parts[0], levels - 1)]
+    for part, job in zip(parts[1:], jobs, strict=True):
+        # Every thread of the pool may be waiting here: take back a part that none of them has started.
+        outcomes.append(_divide(pool, work, halve, part, levels - 1) if job.cancel() else job.result())
+    return _Outcome([pair for outcome in outcomes for pair in outcome.parts],
+                    (row, *(row for outcome in outcomes for row in outcome.given_up)))
 
 
 def _request(model, system, data, config, provider, parse, schema, deadline=None, explorer=None, *,
@@ -490,6 +532,7 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
     retries = 0
     failed_once = False
     repaired = 0
+    too_much = False
     session = Session(explorer.repository, prefix=ref_prefix) if explorer else None
     data = data(session) if callable(data) else data
 
@@ -515,7 +558,7 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
         replies.append(reply)
         stop = getattr(reply, "stop_reason", None)
         if stop == "output_limit":
-            raise ModelError("Model response reached its output token limit")
+            raise ModelError("Model response reached its output token limit", too_much=True)
         if stop == "refused":
             raise ModelError("Model refused or filtered the response")
         return reply
@@ -555,12 +598,13 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
         error = None
     except ModelError as exc:
         issues, rejected, filtered = [], Counter(), 0
+        too_much = exc.too_much
         error = str(exc) + (f" (after {retries} retries)" if retries > 1 else " (after a retry)" if retries else "")
     if session:
         session.turns = len(replies)
     ended = time.perf_counter()
     return _Row(issues, rejected, filtered, _combined(replies), error, round((ended - started) * 1000, 1), started, ended,
-                session, repaired)
+                session, repaired, too_much)
 
 
 # How a provider answers a request whose tools, or replayed conversation, it does not accept.
@@ -592,20 +636,24 @@ def _sum_known(values):
     return sum(values) if all(x is not None for x in values) else None
 
 
-def _aggregate(model, required, extra=()):
+def _aggregate(model, outcomes, extra=()):
     """Findings and telemetry of a model. `extra` requests add findings and cost, but failing them loses no coverage."""
-    results = [*required, *extra]
+    results = [*(row for outcome in outcomes for row in outcome.rows), *extra]
     rows = [row for row in results if row.error is None]
-    usage_in = _sum_known([x.reply.input_tokens if x.reply else None for x in results])
-    usage_out = _sum_known([x.reply.output_tokens if x.reply else None for x in results])
-    billed = _sum_known([x.reply.billed_usd if x.reply else None for x in results])
+    # A batch that needed several requests still counts as one, and fails if any part of it does.
+    split = [outcome for outcome in outcomes if outcome.given_up]
+    more = len(extra) + sum(len(x.parts) + len(x.given_up) - 1 for x in split)
+    sent = [*results, *(row for outcome in split for row in outcome.given_up)]
+    usage_in = _sum_known([x.reply.input_tokens if x.reply else None for x in sent])
+    usage_out = _sum_known([x.reply.output_tokens if x.reply else None for x in sent])
+    billed = _sum_known([x.reply.billed_usd if x.reply else None for x in sent])
     cost = (round((usage_in * model.input_usd_per_million + usage_out * model.output_usd_per_million) / 1e6, 10)
             if None not in (usage_in, usage_out, model.input_usd_per_million) else (0 if not results else None))
     issues = merge_findings([issue for row in rows for issue in row.issues])
     rejected = Counter()
     for row in rows:
         rejected.update(row.rejected)
-    sessions = [x.session for x in results if x.session]
+    sessions = [x.session for x in sent if x.session]
     exploration = {}
     if sessions:
         calls = Counter(entry["tool"] for session in sessions for entry in session.log)
@@ -614,10 +662,12 @@ def _aggregate(model, required, extra=()):
             "fallbacks": sum(session.fallback is not None for session in sessions),
             "fallback_reasons": sorted({redact(session.fallback)[:160] for session in sessions if session.fallback})}
     return issues, {"provider": model.provider, "model": redact(model.model), **exploration,
-                    "requests": len(required), "failed_requests": sum(row.error is not None for row in required),
-                    **({"extra_requests": len(extra), "failed_extra_requests": sum(row.error is not None for row in extra)}
-                       if extra else {}),
-                    "resolved_models": sorted({redact(x.reply.resolved_model) for x in results
+                    "requests": len(outcomes),
+                    "failed_requests": sum(any(row.error is not None for row in x.rows) for x in outcomes),
+                    **({"extra_requests": more, "failed_extra_requests": sum(row.error is not None for row in extra)}
+                       if more else {}),
+                    **({"split_batches": len(split)} if split else {}),
+                    "resolved_models": sorted({redact(x.reply.resolved_model) for x in sent
                                                if x.reply and x.reply.resolved_model}),
                     "errors": sorted({redact(x.error)[:160] for x in results if x.error}),
                     "rejected": rejected.total(), "rejected_reasons": dict(sorted(rejected.items())),
@@ -625,10 +675,10 @@ def _aggregate(model, required, extra=()):
                     "filtered": sum(x.filtered for x in rows),
                     "findings": len(issues), "input_tokens": usage_in, "output_tokens": usage_out,
                     "estimated_usd": cost, "billed_usd": round(billed, 10) if billed is not None else None,
-                    "latencies_ms": [x.ms for x in results],
-                    "p95_latency_ms": percentile95([x.ms for x in results]),
-                    "wall_ms": round((max(x.ended for x in results) - min(x.started for x in results)) * 1000, 1)
-                    if results else None}
+                    "latencies_ms": [x.ms for x in sent],
+                    "p95_latency_ms": percentile95([x.ms for x in sent]),
+                    "wall_ms": round((max(x.ended for x in sent) - min(x.started for x in sent)) * 1000, 1)
+                    if sent else None}
 
 
 def _repair(system, data, anchors, refs, config, source, failures, *, formal):
@@ -687,6 +737,19 @@ class _Pack(NamedTuple):
     refs: dict
 
 
+def _diff(batch, config, anchor_ids):
+    """The lines of a batch as the models get them. Each one names its file, or each file is named once."""
+    def row(line):
+        anchor = anchor_ids.get((line.path, line.side, line.number)) if line.changed else None
+        # The compact form also leaves out the null of a line that has no anchor.
+        shown = config.anchored_evidence and not (config.compact_diff and anchor is None)
+        return line.row(compact=config.compact_diff) + ([anchor] if shown else [])
+    if not config.compact_diff:
+        return [row(line) for line in batch]
+    return [{"path": path, "rows": [row(line) for line in lines]}
+            for path, lines in groupby(batch, key=lambda line: line.path)]
+
+
 def _pack(batch, config, references, *, pr_text=None, repository=None, plan=None, answered=(), skipped_tests=False):
     """What the models receive for a batch and its entry in the report, or None if no line can hold a finding."""
     anchors = {(x.path, x.side, x.number): x for x in batch if x.changed and x.text.strip()}
@@ -695,14 +758,9 @@ def _pack(batch, config, references, *, pr_text=None, repository=None, plan=None
     relevant = references.select(batch)
     paths = sorted({line.path for line in batch})
     rules = config.matched_rules(line.path for line in anchors.values())
-    rows = [line.row() for line in batch]
-    by_id = {}
-    if config.anchored_evidence:
-        anchor_ids = {key: f"D{i}" for i, key in enumerate(anchors, 1)}
-        by_id = {identifier: anchors[key] for key, identifier in anchor_ids.items()}
-        rows = [row + [anchor_ids.get(tuple(row[:3])) if line.changed else None]
-                for row, line in zip(rows, batch, strict=True)]
-    data = {"diff": rows, "context": [x.payload(numbered=config.anchored_evidence) for x in relevant]}
+    anchor_ids = {key: f"D{i}" for i, key in enumerate(anchors, 1)} if config.anchored_evidence else {}
+    by_id = {identifier: anchors[key] for key, identifier in anchor_ids.items()}
+    data = {"diff": _diff(batch, config, anchor_ids), "context": [x.payload(numbered=config.anchored_evidence) for x in relevant]}
     if config.include_pr_text and pr_text:
         data["pr"] = redact(pr_text)[:3000]
     if repository:
@@ -891,7 +949,6 @@ def _verify_batch(model, pack, issues, config, provider, deadline=None, explorer
                    _CANDIDATE_GUIDE)
     fields, example = {"id": _STRING}, {"id": "exact candidate id"}
     if config.anchored_evidence:
-        prompt = prompt.replace("[path, side, line, kind, text]", "[path, side, line, kind, text, anchor_id]")
         fields["id"] = {"type": "string", "enum": list(candidates)}
     else:
         fields["quote"] = _STRING
@@ -903,7 +960,7 @@ def _verify_batch(model, pack, issues, config, provider, deadline=None, explorer
                    "exact single line safely fixes the issue without other edits or side effects. Otherwise "
                    "set it to false, including when absent. You can still confirm the defect.\n")
     schema = _object_schema({"confirmed": _list_schema(_object_schema(fields))})
-    prompt += "Return only " + json.dumps({"confirmed": [example]})
+    prompt = _describe_rows(prompt, config) + "Return only " + json.dumps({"confirmed": [example]})
     prompt += _POLICY + pack.system.rsplit(_POLICY, 1)[1]
     return _request(model, prompt, _candidate_payload(pack, issues), config, provider,
                     lambda body, _: _confirmation(body, candidates, anchored=config.anchored_evidence), schema, deadline,
@@ -911,11 +968,9 @@ def _verify_batch(model, pack, issues, config, provider, deadline=None, explorer
 
 
 def _fact_check_batch(model, pack, issues, config, provider, deadline=None, explorer=None):
-    """review.verify_policy "refute": the row of `_request`, and the refutations with their evidence."""
+    """review.verify_policy "refute": the row also has the refutations with their evidence."""
     candidates = {x["id"]: x for x in issues}
-    prompt = factcheck.SYSTEM + (_CANDIDATE_GUIDE if explorer else "")
-    if config.anchored_evidence:
-        prompt = prompt.replace("[path, side, line, kind, text]", "[path, side, line, kind, text, anchor_id]")
+    prompt = _describe_rows(factcheck.SYSTEM, config) + (_CANDIDATE_GUIDE if explorer else "")
     if config.github_suggestions:
         prompt += ("Set approve_replacement to true only for a confirmed finding whose exact replacement line safely "
                    "fixes it without other edits or side effects.\n")
@@ -931,10 +986,14 @@ def _fact_check_batch(model, pack, issues, config, provider, deadline=None, expl
         return kept, Counter(reasons), 0
     row = _request(model, prompt, _candidate_payload(pack, issues), config, provider, parse,
                    factcheck.verdict_schema(candidates, config.github_suggestions), deadline, explorer)
-    return row, refuted
+    return row._replace(refuted=tuple(refuted))
 
 
 def _verification(pool, model, packs, issues, config, provider, deadline=None, explorer=None):
+    """The report of the second review and, by the position of the pack, the rows of its requests."""
+    def halve(proposals):
+        middle = len(proposals) // 2
+        return (proposals[:middle], proposals[middle:]) if middle else ()
     jobs = []
     checked = withheld = 0
     for index, pack in enumerate(packs):
@@ -945,24 +1004,24 @@ def _verification(pool, model, packs, issues, config, provider, deadline=None, e
                                                             -x["confidence"], x["id"]))[:12]
         checked += len(proposals)
         withheld += len(unique) - len(proposals)
-        check = _fact_check_batch if config.verify_policy == "refute" else _verify_batch
-        jobs.append((index, pool.submit(check, model, pack, proposals, config, provider, deadline, explorer)))
+        check = partial(_fact_check_batch if config.verify_policy == "refute" else _verify_batch, model, pack,
+                        config=config, provider=provider, deadline=deadline, explorer=explorer)
+        jobs.append((index, pool.submit(_divide, pool, check, halve, proposals, config.split_batches and _SPLIT_LEVELS)))
     completed = {index: job.result() for index, job in jobs}
+    rows = [row for outcome in completed.values() for row in outcome.rows]
     policy = {}
     if config.verify_policy == "refute":
-        refuted = {x["id"]: x for _, disproved in completed.values() for x in disproved}
-        completed = {index: row for index, (row, _) in completed.items()}
+        refuted = {x["id"]: x for row in rows for x in row.refuted}
         policy = {"policy": "refute", "refuted": [refuted[key] for key in sorted(refuted)],
-                  "unproven_ids": sorted({x["id"] for row in completed.values() for x in row.issues
-                                          if x["verdict"] == "unproven"})}
-    rows = list(completed.values())
-    _, stats = _aggregate(model, rows)
+                  "unproven_ids": sorted({x["id"] for row in rows for x in row.issues if x["verdict"] == "unproven"})}
+    _, stats = _aggregate(model, list(completed.values()))
     ids = sorted({x["id"] for row in rows for x in row.issues})
     if config.github_suggestions:
         stats["approved_replacement_ids"] = sorted({x["id"] for row in rows for x in row.issues
                                                      if x["replacement_approved"]})
     return ({**stats, "reviewer": model.id, "checked": checked, "confirmed": len(ids),
-             "confirmed_ids": ids, "withheld": withheld, **policy}, completed)
+             "confirmed_ids": ids, "withheld": withheld, **policy},
+            {index: outcome.rows for index, outcome in completed.items()})
 
 
 def _plan(model, batches, config, provider, deadline, pr_text):
@@ -996,8 +1055,14 @@ def _second_round(pool, model, packs, issues, config, provider, deadline, *, for
     return rows
 
 
-def _request_status(row):
-    return "completed" if row.error is None else "failed"
+def _status(rows):
+    return "completed" if all(row.error is None for row in rows) else "failed"
+
+
+def _explored(rows):
+    """What the requests of a batch read in the repository, for the report."""
+    logs = [row.session.log for row in rows if row.session]
+    return {"explored": [entry for log in logs for entry in log]} if logs else {}
 
 
 def run_review(config, files, refs=(), *, mode="primary", static_only=False, provider=call,
@@ -1038,6 +1103,9 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             if built := build(batch):
                 packs.append(built[0])
                 context_trace.append({"batch": number, **built[1]})
+
+    def halve(pack):
+        return [built[0] for half in halves(pack.lines, config) or () if (built := build(half))]
     results = {"static": _static(scan_lines(files, config), config)}
     stats = {}
     verification = None
@@ -1055,56 +1123,64 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
         seconds = config.deadline / waves * 2 / 3 if config.deadline else 2 * config.timeout
         checker = explorer = _Explorer(repository, config.explore, seconds)
     if models:
+        levels = _SPLIT_LEVELS if config.split_batches else 0
         with ThreadPoolExecutor(max_workers=config.max_parallel) as pool:
             jobs = {model.id: [] for model in models}
             # Interleave reviewers so a large review cannot monopolize the queue.
             for pack in packs:
                 for model in models:
-                    jobs[model.id].append(pool.submit(_review_batch, model, pack, config, provider, deadline,
-                                                      formal=formal, explorer=explorer))
+                    review = partial(_review_batch, model, config=config, provider=provider, deadline=deadline,
+                                     formal=formal, explorer=explorer)
+                    jobs[model.id].append(pool.submit(_divide, pool, review, halve, pack, levels))
             # Start verification as soon as the primary finishes, while shadow reviews can still run.
             completed = {}
             for model in sorted(models, key=lambda m: m.id != config.primary):
-                rows = [job.result() for job in jobs[model.id]]
-                issues, metrics = _aggregate(model, rows, extra if model.id == config.primary else ())
-                if model.id == config.primary and large and large.second_round and packs and all(
-                        row.error is None for row in rows):
+                outcomes = [job.result() for job in jobs[model.id]]
+                issues, metrics = _aggregate(model, outcomes, extra if model.id == config.primary else ())
+                # What comes next works on the parts that got an answer; each one remembers its batch.
+                parts = [(index, pack) for index, outcome in enumerate(outcomes) for pack, _ in outcome.parts]
+                if (model.id == config.primary and large and large.second_round and packs
+                        and not metrics["failed_requests"]):
                     spent = time.perf_counter() - started
                     if deadline is not None and deadline - time.perf_counter() < 1.5 * spent:
                         second = {"skipped": "deadline"}
                     else:
                         first = {x["id"] for x in issues}
-                        again = _second_round(pool, model, packs, issues, config, provider, deadline, formal=formal,
-                                              explorer=explorer)
-                        issues, metrics = _aggregate(model, rows, [*extra, *again])
-                        for item, row in zip(context_trace, again, strict=True):
-                            item["second_round"] = {"status": _request_status(row),
-                                                    **({"explored": row.session.log} if row.session else {})}
+                        again = _second_round(pool, model, [pack for _, pack in parts], issues, config, provider,
+                                              deadline, formal=formal, explorer=explorer)
+                        issues, metrics = _aggregate(model, outcomes, [*extra, *again])
+                        for index, item in enumerate(context_trace):
+                            rows = [row for (batch, _), row in zip(parts, again, strict=True) if batch == index]
+                            item["second_round"] = {"status": _status(rows), **_explored(rows)}
                         failed = [row.error for row in again if row.error is not None]
                         second = {"requests": len(again), "failed_requests": len(failed),
                                   "new_findings": len({x["id"] for x in issues} - first)}
                         if failed:
                             warnings.append(f"The second round failed in {len(failed)} of {len(again)} batches: "
                                             f"{'; '.join(sorted(set(failed)))}")
-                completed[model.id] = issues, metrics, rows
+                completed[model.id] = issues, metrics, outcomes
                 if model.id != config.primary or not config.verify_with or skip_verification:
                     continue
                 verifier = next(m for m in config.models if m.id == config.verify_with)
                 verification, verifier_rows = _verification(
-                    pool, verifier, packs, issues, config, provider, deadline, checker)
+                    pool, verifier, [pack for _, pack in parts], issues, config, provider, deadline, checker)
                 if formal:
                     verification["escalated_ids"] = [x["id"] for x in issues if x["confidence"] < config.min_confidence]
                     verification["unresolved_ids"] = unresolved_serious(issues, verification)
-                for index, row in verifier_rows.items():
-                    context_trace[index]["verifier"] = {"model": verifier.id, "status": _request_status(row),
-                                                        **({"explored": row.session.log} if row.session else {})}
+                for index, item in enumerate(context_trace):
+                    rows = [row for position, (batch, _) in enumerate(parts) if batch == index
+                            for row in verifier_rows.get(position, ())]
+                    if rows:
+                        item["verifier"] = {"model": verifier.id, "status": _status(rows), **_explored(rows)}
             # Keep the original model order in the report, independent of scheduling.
             for model in models:
-                results[model.id], stats[model.id], rows = completed[model.id]
-                for item, row in zip(context_trace, rows, strict=True):
-                    item["reviewers"][model.id] = _request_status(row)
-                    if row.session:
-                        item.setdefault("explored", {})[model.id] = row.session.log
+                results[model.id], stats[model.id], outcomes = completed[model.id]
+                for item, outcome in zip(context_trace, outcomes, strict=True):
+                    item["reviewers"][model.id] = _status(outcome.rows)
+                    if outcome.given_up:
+                        item.setdefault("parts", {})[model.id] = len(outcome.parts)
+                    if explored := _explored(outcome.rows):
+                        item.setdefault("explored", {})[model.id] = explored["explored"]
     proposed = (results["static"] + results[config.primary] if config.verify_with and models else
                 [item for issues in results.values() for item in issues])
     findings = merge_findings(_confirmed(proposed, verification))

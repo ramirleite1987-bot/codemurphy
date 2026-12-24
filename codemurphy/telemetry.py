@@ -152,6 +152,7 @@ def review_events(report, *, command, exit_code, duration_ms, environ=None, now=
             "resolved_models": stats.get("resolved_models") or [],
             "tool_calls": sum(((stats.get("exploration") or {}).get("tool_calls") or {}).values()),
             "requests": stats.get("requests"), "failed_requests": stats.get("failed_requests"),
+            "extra_requests": stats.get("extra_requests", 0), "split_batches": stats.get("split_batches", 0),
             "findings": stats.get("findings"), "rejected": stats.get("rejected"), "filtered": stats.get("filtered"),
             "input_tokens": stats.get("input_tokens"), "output_tokens": stats.get("output_tokens"),
             "estimated_usd": stats.get("estimated_usd"), "billed_usd": stats.get("billed_usd"),
