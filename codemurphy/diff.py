@@ -154,9 +154,23 @@ def scan_lines(files, config: Config):
     return tuple(line for file in files if not _excluded(file, config) for line in file.lines)
 
 
+def _reviewable(files, config: Config):
+    """The files the models review and, by kind, those review.skip_files leaves out; excluded files are in neither."""
+    kinds = {}
+    for file in files:
+        if _excluded(file, config):
+            continue
+        kind = config.skipped(file.path)
+        if file.previous_path is not None and not config.skipped(file.previous_path):
+            kind = None  # Source code turned into something else is a change to the source code.
+        kinds.setdefault(kind, []).append(file)
+    # Tests are left out as part of a larger change. When they are the change, they are what there is to review.
+    return kinds.pop(None, None) or kinds.pop("tests", []), kinds
+
+
 def eligible_changes(files, config: Config):
     """Changed lines in the files the project chose to review; excluded lockfiles or snapshots do not count."""
-    return sum(file.expected for file in files if not _excluded(file, config))
+    return sum(file.expected for file in _reviewable(files, config)[0])
 
 
 def scan_coverage(files, config: Config):
@@ -232,7 +246,8 @@ def _fill(groups, config, *, whole):
 
 
 def make_batches(files, config: Config):
-    eligible = [file for file in files if not _excluded(file, config)]
+    eligible, skipped = _reviewable(files, config)
+    left_out = [file for kind in skipped.values() for file in kind]
     batches, reviewed = _fill([eligible], config, whole=False)
     if config.group_files:
         groups = related_groups(eligible)
@@ -243,8 +258,10 @@ def make_batches(files, config: Config):
                 batches, reviewed = candidate, covered
     total = sum(file.expected for file in eligible)
     truncated = sum(file.incomplete for file in eligible)
-    return batches, {"files": len(files), "excluded_files": len(files) - len(eligible),
+    return batches, {"files": len(files), "excluded_files": len(files) - len(eligible) - len(left_out),
                      "unreviewable_files": sum(file.missing for file in eligible),
                      "incomplete_patches": truncated, "eligible_lines": total, "reviewed_lines": reviewed,
                      "omitted_lines": max(0, total - reviewed), "batches": len(batches),
-                     "partial": reviewed != total or bool(truncated)}
+                     "partial": reviewed != total or bool(truncated),
+                     **({"skipped_files": {kind: len(group) for kind, group in sorted(skipped.items())},
+                         "skipped_lines": sum(file.expected for file in left_out)} if left_out else {})}

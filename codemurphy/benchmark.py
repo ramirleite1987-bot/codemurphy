@@ -238,12 +238,12 @@ def evaluate(suite, config, *, static_only=False, baselines=None, provider=call,
         outputs[label] = {}
     snapshots = {}
     for case in suite.cases:
-        explorable = config.explore and case.commit and not static_only
+        explorable = (config.explore or config.verify_files) and case.commit and not static_only
         report = run_review(config, case.files, case.refs, mode="compare", static_only=static_only, provider=provider,
                             repository=Repository(repository, case.commit, case.files, config, suite.id)
                             if explorable else None)
         snapshots[case.id] = {"input_sha256": report["input_sha256"], "coverage": report["coverage"],
-                              **({"explored": bool(explorable)} if config.explore else {})}
+                              **({"explored": bool(explorable)} if config.explore or config.verify_files else {})}
         if reason := report.get("verification_skipped"):
             snapshots[case.id]["verification_skipped"] = reason
         anchors = {(x.path, x.side, x.number) for f in case.files for x in f.lines if x.changed}

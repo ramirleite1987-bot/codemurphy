@@ -118,6 +118,8 @@ def review_events(report, *, command, exit_code, duration_ms, environ=None, now=
         "files": coverage.get("files"), "excluded_files": coverage.get("excluded_files"),
         "eligible_lines": coverage.get("eligible_lines"), "reviewed_lines": coverage.get("reviewed_lines"),
         "omitted_lines": coverage.get("omitted_lines"), "batches": coverage.get("batches"),
+        "skipped_files": sum((coverage.get("skipped_files") or {}).values()),
+        "skipped_lines": coverage.get("skipped_lines", 0),
         "coverage_partial": bool(coverage.get("partial")),
         "models_count": len(report.get("models") or {}),
         "requests": _sum(s.get("requests", 0) for _, _, s in reviewers) or 0,

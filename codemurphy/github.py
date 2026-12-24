@@ -8,6 +8,7 @@ import re
 from .config import SHA, repo_name, safe_path, sensitive_path
 from .context import MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, project_excerpts, python_refs, reference
 from .diff import parse_patch
+from .explore import MAX_FILE_BYTES, Repository, ToolError
 from .http import RequestError, json_request
 from .render import comment, markdown, notice, notice_done, safe_replacement, verdict_summary
 from .review import publication_findings, unresolved_serious
@@ -18,6 +19,7 @@ _MARKER = re.compile(r"<!-- codemurphy:[a-f0-9]{40}:([a-f0-9]{40}) -->")
 _FINGERPRINT = re.compile(r"<!-- codemurphy-finding:([a-f0-9]{24}) -->")
 _NOTICE = "<!-- codemurphy-notice -->"
 _COMPARE_FILE_LIMIT = 300
+_NO_SUCH_PATH = "Context path does not exist at the pinned commit"
 
 
 class GitHubError(RuntimeError):
@@ -81,7 +83,7 @@ class GitHub:
                     self._trees[tree_key] = {e["path"]: e for e in tree["tree"]}
                 entry = self._trees[tree_key].get(name)
                 if not entry:
-                    raise GitHubError("Context path does not exist at the pinned commit", 404)
+                    raise GitHubError(_NO_SUCH_PATH, 404)
                 current = entry["sha"]
                 if not SHA.fullmatch(current):
                     raise GitHubError("Invalid GitHub tree object")
@@ -142,6 +144,31 @@ class Pull:
     @property
     def marker(self):
         return f"<!-- codemurphy:{self.base}:{self.head} -->"
+
+
+class PullFiles(Repository):
+    """The files of a PR after the change, read one at a time through the API: enough to check findings, without
+    fetching the repository."""
+    searchable = False
+
+    def __init__(self, api, pull, config):
+        super().__init__(None, pull.head, pull.files, config, name=pull.repo)
+        self.api = api
+        self.failed = {}
+
+    def _blob(self, path):
+        if path not in self.failed:
+            try:
+                return self.api.blob(self.name, self.commit, path, limit=MAX_FILE_BYTES)
+            except GitHubError as exc:
+                self.failed[path] = exc
+        reason = str(self.failed[path])
+        raise ToolError(f"{path} does not exist after the change." if reason == _NO_SUCH_PATH else
+                        f"{path} could not be read ({reason}).")
+
+    def problems(self):
+        """Why some files could not be read, besides being deleted or too large."""
+        return sorted({str(exc) for exc in self.failed.values() if exc.status != 413} - {_NO_SUCH_PATH})
 
 
 def _identity(metadata):
@@ -502,9 +529,9 @@ def _require_formal_review(pull, report, config, scope):
         raise PublicationWithheld("A formal review requires a different model in review.verify_with, "
                                   "or review.approval.require_verifier false")
     coverage = report["coverage"]
-    # With review.approval, files left out by the project's include/exclude policy do not block the verdict:
+    # With review.approval, files left out by the project's include/exclude/skip_files policy do not block the verdict:
     # the score covers what the project chose to review. Partial or unreadable diffs still do.
-    excluded = coverage["excluded_files"] and config.approval is None
+    excluded = (coverage["excluded_files"] or coverage.get("skipped_files")) and config.approval is None
     if coverage["partial"] or excluded or coverage["unreviewable_files"]:
         raise PublicationWithheld("Diff coverage is incomplete, excluded, or unavailable")
     primary = report["models"].get(config.primary)

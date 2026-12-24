@@ -99,6 +99,18 @@ def approval_lines(approval, *, pt=False):
     return lines
 
 
+def _not_reviewed(cov, *, pt=False):
+    """What the review left out by choice, so that nobody takes it for reviewed."""
+    lines = []
+    if skipped := cov.get("skipped_files"):
+        names = {"generated": "arquivo(s) gerado(s)", "tests": "arquivo(s) de teste"} if pt else {
+            "generated": "generated file(s)", "tests": "test file(s)"}
+        files = (" e " if pt else " and ").join(f"{count} {names[kind]}" for kind, count in skipped.items())
+        lines.append(f"Fora da revisão por `review.skip_files`: {files}, com {cov['skipped_lines']} linhas alteradas." if pt
+                     else f"Left out by `review.skip_files`: {files}, with {cov['skipped_lines']} changed lines.")
+    return lines
+
+
 def verdict_summary(report, findings, posted):
     """Keep model diagnostics in the run summary, separate from the PR decision."""
     pt = report.get("language", "").casefold().startswith(("pt", "portugu"))
@@ -123,6 +135,8 @@ def verdict_summary(report, findings, posted):
     lines = [f"### CodeMurphy · {decision}", "", detail]
     if approval:
         lines += [""] + approval_lines(approval, pt=pt)
+    for note in _not_reviewed(report.get("coverage") or {}, pt=pt):
+        lines += ["", note]
     if report.get("warnings"):
         lines.append("Confira os avisos de contexto no resumo da execução." if pt
                      else "See the run summary for context warnings.")
@@ -136,7 +150,8 @@ def _portuguese(language):
 def nothing_eligible(report):
     """True when the project's own path rules left every changed file out, so no model had anything to read."""
     cov = report.get("coverage") or {}
-    return report.get("mode") != "static" and bool(cov.get("files")) and cov["files"] == cov.get("excluded_files")
+    left_out = cov.get("excluded_files", 0) + sum((cov.get("skipped_files") or {}).values())
+    return report.get("mode") != "static" and bool(cov.get("files")) and cov["files"] == left_out
 
 
 def notice_reasons(report, language="English", *, fallback=None):
@@ -150,10 +165,13 @@ def notice_reasons(report, language="English", *, fallback=None):
                 "(`review.max_changed_lines`). The model was not called."]
     cov = report.get("coverage") or {}
     if nothing_eligible(report):
-        return [f"Nenhum dos {cov['files']} arquivo(s) deste PR entra na revisão pelas regras `review.include` e "
-                "`review.exclude` do projeto. O modelo não foi chamado." if pt else
-                f"None of the {cov['files']} file(s) in this PR is covered by the project's `review.include` and "
-                "`review.exclude` rules. The model was not called."]
+        more = cov.get("skipped_files")
+        rules = "`review.include`" + (", `review.exclude`" if more else "") + (" e " if pt else " and ") + (
+            "`review.skip_files`" if more else "`review.exclude`")
+        return [f"Nenhum dos {cov['files']} arquivo(s) deste PR entra na revisão pelas regras {rules} do projeto. "
+                "O modelo não foi chamado." if pt else
+                f"None of the {cov['files']} file(s) in this PR is covered by the project's {rules} rules. "
+                "The model was not called."]
     reasons = []
     done, total = cov.get("reviewed_lines", 0), cov.get("eligible_lines", 0)
     if done < total:
@@ -205,6 +223,7 @@ def markdown(report, *, summary=False, issues=None):
               f"{cov['unreviewable_files']} files without text hunks.",
               f"Context: {report['context_used']}/{report['context_available']} references selected.",
               f"Run: `{report['run_id']}`"]
+    lines += _not_reviewed(cov)
     if scope := report.get("incremental"):
         if scope["mode"] == "delta":
             lines.append(f"Incremental review since `{scope['since'][:12]}`: {scope['files']} changed files; "
@@ -248,7 +267,9 @@ def markdown(report, *, summary=False, issues=None):
         if primary["failed_requests"]:
             lines.append("\nPrimary review incomplete: one or more model requests failed.")
         elif nothing_eligible(report):
-            lines.append("\nPrimary reviewer not called: `review.include` and `review.exclude` leave out every changed file.")
+            rules = "`review.include`, `review.exclude` and `review.skip_files`" if cov.get("skipped_files") else (
+                "`review.include` and `review.exclude`")
+            lines.append(f"\nPrimary reviewer not called: {rules} leave out every changed file.")
         elif not primary["requests"]:
             lines.append("\nPrimary reviewer not called: no eligible batches.")
         elif not (primary["findings"] or rejected or filtered):

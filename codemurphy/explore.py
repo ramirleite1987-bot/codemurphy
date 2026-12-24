@@ -98,6 +98,8 @@ def _bounded(lines):
 
 class Repository:
     """One Git tree (a commit, or the index when `commit` is None) behind the review's path and secret filters."""
+    # Whether every tool works on it, or only reading a file whose path is known.
+    searchable = True
 
     def __init__(self, root, commit, files, config, name="project"):
         if commit is not None and not SHA.fullmatch(commit):
@@ -119,7 +121,7 @@ class Repository:
         paths = os.fsdecode(git(self.root, *args)).split("\0")
         return tuple(sorted({path for path in paths if path and self.allowed(path)}))
 
-    def _read_lines(self, path):
+    def _blob(self, path):
         # Pin stage 0 when reading the index so a path like "0:.env" is never parsed as ":0:.env".
         spec = f"{self.commit}:{path}" if self.commit else f":0:{path}"
         try:
@@ -128,9 +130,12 @@ class Repository:
         except GitError:
             raise ToolError(f"{path} does not exist after the change. Use file_find to locate it.") from None
         try:
-            raw = git(self.root, "cat-file", "blob", spec, limit=MAX_FILE_BYTES)
+            return git(self.root, "cat-file", "blob", spec, limit=MAX_FILE_BYTES)
         except GitError:
             raise ToolError(f"{path} is over {MAX_FILE_BYTES} bytes and cannot be read.") from None
+
+    def _read_lines(self, path):
+        raw = self._blob(path)
         if b"\0" in raw:
             raise ToolError(f"{path} is a binary file.")
         # Redacting whole files, never excerpts, keeps multi-line keys hidden wherever the excerpt starts.

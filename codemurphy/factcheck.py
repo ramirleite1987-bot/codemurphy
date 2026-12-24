@@ -74,12 +74,12 @@ def find_evidence(evidence, sources):
             "quote": redact(min(wanted, key=len))[:400]}
 
 
-def code_sources(rows, refs, repository=None):
+def code_sources(lines, refs, repository=None):
     """Every line the fact checker may quote: the batch, the context, what was read and the file itself."""
     def sources(path):
-        for row in rows:
-            if row[0] == path:
-                yield row[2], row[4]
+        for line in lines:
+            if line.path == path:
+                yield line.number, line.text
         for ref in refs:
             if ref.path == path:
                 yield from enumerate(ref.text.split("\n"), ref.start_line)
