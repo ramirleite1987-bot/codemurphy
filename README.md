@@ -376,8 +376,11 @@ que não coube, nenhum arquivo dentro de `include`, falha do modelo ou limite po
 hora), o CodeMurphy deixa um comentário no PR com o motivo e o link da execução. É um só comentário por PR,
 atualizado a cada push e marcado como concluído quando a revisão sai.
 
-Uma chamada que falha com HTTP 429 ou 5xx é repetida uma vez, após 1 segundo,
-se o prazo ainda deixar tempo. Quando o provedor avisa que o modelo não escreveu
+Uma chamada que falha com HTTP 5xx é repetida uma vez, após 1 segundo, se o prazo
+ainda deixar tempo. Com HTTP 429 (limite de uso do provedor), ela espera cada vez mais,
+de 2 a 45 segundos, por até cinco vezes, ou o tempo que o provedor pedir em `Retry-After`; um
+pedido acima de 60 segundos indica cota esgotada e encerra a chamada. Se o 429
+persistir, reduza `max_parallel`. Quando o provedor avisa que o modelo não escreveu
 nenhuma resposta (por exemplo, a Cline devolve HTTP 500 com "empty response
 content" quando o modelo gasta todos os tokens raciocinando), a chamada não é
 repetida e o erro diz isso. Quando alguma chamada falha, a Action também
@@ -387,6 +390,35 @@ verde.
 Para menos ruído, suba `min_severity` para `high` e reduza `max_comments`.
 A Action usa o `python3` do runner quando ele é 3.11 ou mais novo, sem
 baixar Python; use `system-python: 'false'` para sempre usar setup-python.
+
+### Aprender com as respostas nos PRs
+
+Com `review.learn_from_replies: true`, a revisão lê o que os mantenedores
+responderam aos achados anteriores do CodeMurphy, em qualquer PR do repositório.
+Se a resposta explica por que o ponto não era um defeito, e o código não a
+contradiz, o modelo é orientado a não repetir o mesmo ponto.
+
+```json
+{"review": {"learn_from_replies": {"days": 90, "max_items": 6}}}
+```
+
+- **O que conta:** respostas nas conversas dos achados publicados, dos últimos
+  `days` dias (1 a 365), entre os 1.000 comentários de revisão mais recentes.
+  `true` usa os valores do exemplo.
+- **De quem:** só de contas com permissão de escrita no repositório, conferida na
+  API do GitHub. Respostas de outras pessoas e de Apps são ignoradas, porque uma
+  resposta pode calar um achado.
+- **O que cada lote recebe:** até `max_items` (1 a 20) respostas sobre o mesmo
+  arquivo, sobre um nome de código citado no achado ou sobre a mesma pasta. O texto
+  é encurtado, tem os segredos reconhecidos mascarados e vai como evidência, nunca
+  como instrução.
+- **Limites:** nada fica guardado e nenhum achado é apagado por regra: quem decide é
+  o modelo. Só vale no GitHub e precisa de `publisher-login`, que os workflows
+  de exemplo já informam. Se a leitura falhar, a revisão segue sem as respostas, com
+  um aviso.
+
+O relatório traz o total em `earlier_answers` e os links usados em cada lote em
+`context_trace[].earlier_answers`. O padrão é desligado.
 
 A Action avulsa mantém `comment` como padrão e o workflow do CodeMurphy escolhe `approve-reject`. Para aprovar ou solicitar mudanças de acordo com
 uma revisão completa e verificada, selecione `approve-reject`. Os dois modos

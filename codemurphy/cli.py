@@ -11,14 +11,15 @@ import time
 
 from . import __version__
 from . import approval as approval_gate
+from . import lessons
 from .benchmark import BenchmarkError, evaluate, load_suite, read_json
 from .config import BASE_CONFIG_KEY_ENVS, ConfigError, SEVERITIES, SHA, load_config, repo_name
 from .context import local_refs
 from .dependencies import DependencyError, add_command as add_dependency_command
 from .diff import eligible_changes, from_unified
-from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, Skipped, already_reviewed, changed_since,
-                     clear_notice, finding_fingerprint, github_refs, last_reviewed_head, post_notice, publish,
-                     review_publisher, reviews_since, scope_to, snapshot)
+from .github import (REVIEW_MODES, GitHub, GitHubError, PublicationWithheld, Skipped, already_reviewed, can_write,
+                     changed_since, clear_notice, finding_fingerprint, github_refs, last_reviewed_head, post_notice,
+                     publish, recent_comments, review_publisher, reviews_since, scope_to, snapshot)
 from .explore import Repository, github_repository
 from .gitlocal import GitError, blob_at, root_of, snapshot as git_snapshot
 from .history import VERDICTS, calibrate, feedback, metrics, record
@@ -216,6 +217,16 @@ def _github(args):
         api, GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or token), pr, config, files=review_files)
     if args.publish and any(r.private for r in refs):
         raise GitHubError("Private linked context requires report-only mode")
+    answered = ()
+    if config.learn and not static_only:
+        try:
+            if not publisher:
+                raise GitHubError("--publisher-login is required to tell which findings are its own")
+            answered = lessons.learn(recent_comments(api, pr.repo, config.learn.days), publisher,
+                                     lambda login: can_write(api, pr.repo, login))
+        except (GitHubError, AttributeError, KeyError, TypeError) as exc:
+            detail = str(exc) if isinstance(exc, GitHubError) else "unexpected GitHub response"
+            warnings = [*warnings, f"Replies to earlier findings unavailable: {detail}"]
     with ExitStack() as cleanup:
         repository = None
         if config.explore and not static_only:
@@ -227,7 +238,7 @@ def _github(args):
         report = run_review(config, review_files, refs, mode=args.mode, static_only=static_only, formal=formal,
                             pr_text=pr.text, source={"kind": "github", "repo": pr.repo, "pr": pr.number,
                                                      "base": pr.base, "head": pr.head},
-                            warnings=warnings, repository=repository)
+                            warnings=warnings, repository=repository, answered=answered)
     report["review_mode"] = args.review_mode
     if scope is not None:
         report["incremental"] = scope
@@ -359,7 +370,8 @@ def _bench_markdown(result):
 
 
 def _bench(args):
-    suite = load_suite(args.suite)
+    repository = root_of(args.repository) if args.repository else None
+    suite = load_suite(args.suite, repository)
     if args.describe:
         _write(_json({"suite": suite.id, "suite_sha256": suite.sha256, "cases": [x.id for x in suite.cases]}),
                args.output)
@@ -372,7 +384,7 @@ def _bench(args):
         if not sep or not file or label in baselines:
             raise BenchmarkError("Use --baseline LABEL=FILE with a unique label")
         baselines[label] = read_json(file)
-    result = evaluate(suite, config, static_only=args.static_only, baselines=baselines)
+    result = evaluate(suite, config, static_only=args.static_only, baselines=baselines, repository=repository)
     _write(_json(result) if args.format == "json" else _bench_markdown(result), args.output)
     return 0 if len(result["common_cases"]) == result["case_count"] else 2
 
@@ -443,6 +455,7 @@ def build_parser():
     bench = sub.add_parser("benchmark", help="Score model and imported findings on a labeled suite")
     bench.add_argument("suite")
     bench.add_argument("--config", help="Trusted review/model config; context comes from suite snapshots")
+    bench.add_argument("--repository", help="Local clone with the commits of cases that use base and head")
     bench.add_argument("--static-only", action="store_true")
     bench.add_argument("--baseline", action="append", default=[], metavar="LABEL=FILE")
     bench.add_argument("--describe", action="store_true", help="Print the case IDs and suite hash without reviewing")

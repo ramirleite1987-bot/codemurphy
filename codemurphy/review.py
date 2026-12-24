@@ -6,11 +6,12 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+from random import uniform
 import re
 import time
 from uuid import uuid4
 
-from . import factcheck, plan as planning
+from . import factcheck, lessons, plan as planning
 from .checklists import checklists_for
 from .config import RUBRIC, SEVERITIES, match_path
 from .context import ReferenceIndex
@@ -181,7 +182,7 @@ def config_fingerprint(config):
             del data[field]
     if not config.anchored_evidence:
         del data["anchored_evidence"]
-    for field, default in (("explore", None), ("verify_policy", "confirm"), ("repair_findings", False),
+    for field, default in (("explore", None), ("learn", None), ("verify_policy", "confirm"), ("repair_findings", False),
                            ("group_files", False), ("checklists", False), ("large_changes", None)):
         if data[field] == default:
             del data[field]
@@ -200,7 +201,7 @@ def config_fingerprint(config):
     return _hash(data)
 
 
-def _system(config, rules, refs, paths=(), *, planned=False):
+def _system(config, rules, refs, paths=(), *, planned=False, answers=()):
     rubric = {c: RUBRIC[c] for c in config.categories}
     policy = {"language": config.language, "rubric": rubric,
               "instructions": redact(config.instructions),
@@ -216,6 +217,8 @@ def _system(config, rules, refs, paths=(), *, planned=False):
         policy["checklists"] = {"use": _CHECKLIST_POLICY, "items": checklists}
     if planned:
         policy["plan"] = _PLAN_POLICY
+    if answers:
+        policy["earlier_answers"] = lessons.POLICY
     system, example = (_ANCHORED_SYSTEM, _ANCHORED_EXAMPLE) if config.anchored_evidence else (_SYSTEM, _EXAMPLE)
     if config.github_suggestions:
         policy["replacement"] = ("Use an empty string unless a single RIGHT addition can be fixed entirely "
@@ -426,6 +429,21 @@ def percentile95(values):
 DEADLINE_ERROR = "Review deadline reached before this request"
 _MIN_REQUEST_SECONDS = 5
 _RETRY_PAUSE = 1
+# A rate limit clears by waiting, and parallel batches hit it together: wait longer each time, at different moments.
+_RATE_LIMIT_WAITS = (2, 5, 10, 20, 30)
+_MAX_RETRY_AFTER = 60
+
+
+def _pause(exc, retried, waits):
+    """Seconds to wait before repeating a failed request, or None to give up.
+
+    `retried` says whether this batch already repeated a request, `waits` how often this one hit the rate limit.
+    """
+    if exc.status == 429:
+        if waits >= len(_RATE_LIMIT_WAITS) or (exc.retry_after or 0) > _MAX_RETRY_AFTER:
+            return None  # A longer wait means a spent quota, not a busy minute.
+        return max(exc.retry_after or 0, _RATE_LIMIT_WAITS[waits]) * uniform(1, 1.5)
+    return _RETRY_PAUSE if exc.retryable and not retried else None
 
 
 class _Explorer:
@@ -444,24 +462,31 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
     """
     started = time.perf_counter()
     replies = []
-    retried = False
+    retries = 0
+    failed_once = False
     repaired = 0
     session = Session(explorer.repository, prefix=ref_prefix) if explorer else None
     data = data(session) if callable(data) else data
 
     def ask(system, data, tools=None, schema=schema):
-        nonlocal retried
+        nonlocal retries, failed_once
+        waits = 0
         while True:
             try:
                 reply = _call(model, system, data, config, provider, schema, deadline, tools)
                 break
             except ModelError as exc:
-                # One more try for a provider-side failure, and only while the deadline leaves room for it.
-                if retried or not exc.retryable or (
-                        deadline is not None and deadline - time.perf_counter() < _MIN_REQUEST_SECONDS + _RETRY_PAUSE):
+                # Only a provider-side failure is repeated, and only while the deadline leaves room for it.
+                pause = _pause(exc, failed_once, waits)
+                if pause is None or (
+                        deadline is not None and deadline - time.perf_counter() < _MIN_REQUEST_SECONDS + pause):
                     raise
-                retried = True
-                time.sleep(_RETRY_PAUSE)
+                if exc.status == 429:
+                    waits += 1
+                else:
+                    failed_once = True
+                retries += 1
+                time.sleep(pause)
         replies.append(reply)
         stop = getattr(reply, "stop_reason", None)
         if stop == "output_limit":
@@ -505,7 +530,7 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
         error = None
     except ModelError as exc:
         issues, rejected, filtered = [], Counter(), 0
-        error = f"{exc} (after a retry)" if retried else str(exc)
+        error = str(exc) + (f" (after {retries} retries)" if retries > 1 else " (after a retry)" if retries else "")
     if session:
         session.turns = len(replies)
     ended = time.perf_counter()
@@ -811,8 +836,11 @@ def _request_status(row):
 
 
 def run_review(config, files, refs=(), *, mode="primary", static_only=False, provider=call,
-               source=None, pr_text=None, warnings=(), formal=False, repository=None):
-    """`repository` (explore.Repository) lets the models look around when context.explore is on."""
+               source=None, pr_text=None, warnings=(), formal=False, repository=None, answered=()):
+    """`repository` (explore.Repository) lets the models look around when context.explore is on.
+
+    `answered` (lessons.learn) holds earlier findings and what maintainers replied, for review.learn_from_replies.
+    """
     if config.explore is None:
         repository = None
     started = time.perf_counter()
@@ -863,7 +891,11 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             data["changed_files"] = repository.changed_files(paths)
         if review_plan:
             data["plan"] = planning.for_paths(review_plan, paths)
-        packs.append((_system(config, rules, relevant, paths, planned=review_plan is not None), json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+        answers = lessons.select(answered, batch, config.learn.max_items) if config.learn else []
+        if answers:
+            data["earlier_answers"] = [x.payload() for x in answers]
+        system = _system(config, rules, relevant, paths, planned=review_plan is not None, answers=answers)
+        packs.append((system, json.dumps(data, ensure_ascii=False, separators=(",", ":")),
                       anchors, {x.id: x for x in relevant}, by_id))
         context_trace.append({
             "batch": batch_number, "diff_paths": paths,
@@ -873,6 +905,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             "global_instructions": bool(config.instructions),
             "rules": [{"index": index, "patterns": [redact(pattern) for pattern in patterns],
                        "matched_paths": matching} for index, patterns, _, matching in rules],
+            **({"earlier_answers": [x.url for x in answers]} if answers else {}),
             "reviewers": {},
         })
     results = {"static": _static(scan_lines(files, config), config)}
@@ -960,5 +993,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
             **({"verification_skipped": "no_matching_paths"} if skip_verification else {}),
             "private_context": any(r.private for r in refs),
             "context_available": len(refs), "context_used": len(used_refs), "warnings": warnings,
+            **({"earlier_answers": {"available": len(answered), "used": len(
+                {url for item in context_trace for url in item.get("earlier_answers", ())})}} if config.learn else {}),
             "context_trace": context_trace,
             "wall_ms": round((time.perf_counter() - started) * 1000, 1)}

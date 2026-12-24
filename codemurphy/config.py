@@ -149,6 +149,13 @@ class Explore:
 
 
 @dataclass(frozen=True)
+class Learn:
+    """review.learn_from_replies: which answered findings of earlier reviews each batch may see."""
+    days: int = 90
+    max_items: int = 6
+
+
+@dataclass(frozen=True)
 class LargeChanges:
     """review.large_changes: extra passes for a change of at least `min_lines` eligible lines."""
     min_lines: int = 200
@@ -238,6 +245,8 @@ class Config:
     workflow_review_mode: str = "comment"
     # review.approval: score-based verdicts in approve-reject mode (None keeps "any finding requests changes").
     approval: Approval | None = None
+    # GitHub only: show the reviewer what maintainers replied to its earlier findings (None: off).
+    learn: Learn | None = None
 
     def excluded(self, path):
         return (sensitive_path(path) or
@@ -380,6 +389,14 @@ def _explore(value):
                    integer(value.get("max_chars", 120_000), "context.explore.max_chars", 4000, 1_000_000))
 
 
+def _learn(value):
+    if type(value) is bool:
+        return Learn() if value else None
+    obj(value, "days max_items", "review.learn_from_replies")
+    return Learn(integer(value.get("days", 90), "review.learn_from_replies.days", 1, 365),
+                 integer(value.get("max_items", 6), "review.learn_from_replies.max_items", 1, 20))
+
+
 def _large_changes(value, verifier):
     if type(value) is bool:
         return LargeChanges(second_round=verifier is not None) if value else None
@@ -420,7 +437,8 @@ def load_config(raw=None):
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
                  "max_parallel timeout structured_comments anchored_evidence verify_with verify_paths deadline max_changed_lines "
                  "skip_bots skip_label max_reviews_per_hour github_suggestions approval verify_policy "
-                 "repair_findings group_files checklists large_changes", "review")
+                 "repair_findings group_files checklists large_changes "
+                 "learn_from_replies", "review")
     context = obj(raw.get("context", {}), "files linked excerpts python_files explore", "context")
     workflow = obj(raw.get("workflow", {}), "review runner publish review_mode", "workflow")
     workflow_publish = workflow.get("publish", False)
@@ -528,4 +546,5 @@ def load_config(raw=None):
                   explore=_explore(context.get("explore", False)), verify_policy=verify_policy, **flags,
                   large_changes=_large_changes(review.get("large_changes", False), verifier),
                   workflow_review=workflow_review, workflow_runner=workflow_runner,
-                  workflow_publish=workflow_publish, workflow_review_mode=workflow_review_mode, approval=approval)
+                  workflow_publish=workflow_publish, workflow_review_mode=workflow_review_mode, approval=approval,
+                  learn=_learn(review.get("learn_from_replies", False)))

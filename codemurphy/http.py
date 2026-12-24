@@ -11,10 +11,12 @@ _ERROR_MARKERS = {b"empty response content": "empty_response"}
 
 
 class RequestError(RuntimeError):
-    def __init__(self, message, status=None, reason=None):
+    def __init__(self, message, status=None, reason=None, retry_after=None):
         super().__init__(message)
         self.status = status
         self.reason = reason
+        # Seconds the server asked to wait (Retry-After), when it gave a number.
+        self.retry_after = retry_after
 
 
 def _error_reason(exc):
@@ -42,7 +44,9 @@ def json_request(url, *, headers=None, method="GET", body=None, timeout=30, limi
     except HTTPError as exc:
         reason = _error_reason(exc)
         exc.close()
-        raise RequestError(f"HTTP {exc.code}", exc.code, reason) from None
+        wait = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
+        raise RequestError(f"HTTP {exc.code}", exc.code, reason,
+                           int(wait) if wait.isascii() and wait.isdigit() and len(wait) < 8 else None) from None
     except (URLError, OSError, http.client.HTTPException, ValueError):
         raise RequestError("Network or TLS error") from None
     if len(raw) > limit:

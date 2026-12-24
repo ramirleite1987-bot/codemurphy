@@ -23,7 +23,8 @@ representativos dos seus projetos.
 
 Veja `examples/benchmark/suite.json`. Cada caso tem `id`, `diff` (patch Git
 unificado relativo ao manifesto), `expected` (lista vazia para casos limpos)
-e, opcionalmente, `context`. Cada referência congelada tem `id`, `repo`,
+e, opcionalmente, `context`. No lugar de `diff`, um caso pode indicar commits de
+um clone local: veja [casos por commit](#casos-por-commit). Cada referência congelada tem `id`, `repo`,
 `commit`, `path` e `file`; `file` aponta para uma cópia de texto relativa à
 suíte. Essa configuração substitui `context` do arquivo de modelos no
 benchmark, para que o material permaneça estável.
@@ -35,6 +36,25 @@ expressão no título ou descrição do achado (sem distinguir maiúsculas).
 Isso torna erros de pareamento visíveis e corrigíveis, mas não elimina a
 necessidade de adjudicação. Um achado conta para no máximo um rótulo; um
 rótulo só pode receber crédito uma vez.
+
+## Casos por commit
+
+Para usar PRs reais sem exportar diffs, troque `diff` pelos SHAs completos e informe
+o clone, que precisa ter os dois commits:
+
+```json
+{"id": "pr-42", "base": "SHA da base", "head": "SHA revisado", "expected": []}
+```
+
+```sh
+codemurphy benchmark suite.json --config .codemurphy.json --repository ../meu-projeto
+```
+
+O diff sai do ponto em que os dois commits se separam, como na revisão de um PR.
+Só esses casos podem usar `context.explore`, porque o modelo precisa do
+repositório no commit revisado; `inputs.<caso>.explored` diz se isso aconteceu.
+Compare a mesma suíte com e sem a opção para saber quanto ela ajuda, quanto demora
+e quanto custa.
 
 ## Importar outro revisor
 

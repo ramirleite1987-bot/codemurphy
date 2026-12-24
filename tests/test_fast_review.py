@@ -1,5 +1,6 @@
 """Limits that keep a review fast and stop it from running again and again on the same PR."""
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 import json
@@ -258,6 +259,34 @@ class RetryTests(TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(stats["errors"], ["HTTP 503 (after a retry)"])
 
+    def test_a_rate_limit_is_waited_out_for_longer_each_time(self):
+        limit = ModelError("HTTP 429", retryable=True, status=429)
+        provider, calls = self.provider(*[limit] * 5, "ok")
+        with patch("codemurphy.review.uniform", return_value=1):
+            stats, sleep = self.run_with(provider)
+        self.assertEqual((len(calls), stats["failed_requests"]), (6, 0))
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 5, 10, 20, 30])
+        provider, calls = self.provider(*[limit] * 7)
+        stats, _ = self.run_with(provider)
+        self.assertEqual((len(calls), stats["errors"]), (6, ["HTTP 429 (after 5 retries)"]))
+
+    def test_the_wait_the_provider_asks_for(self):
+        def outcome(seconds):
+            provider, calls = self.provider(
+                ModelError("HTTP 429", retryable=True, status=429, retry_after=seconds), "ok")
+            with patch("codemurphy.review.uniform", return_value=1):
+                stats, sleep = self.run_with(provider)
+            return [call.args[0] for call in sleep.call_args_list], stats["errors"]
+        self.assertEqual(outcome(12), ([12], []))
+        self.assertEqual(outcome(0), ([2], []))
+        self.assertEqual(outcome(3600), ([], ["HTTP 429"]))
+
+    def test_a_rate_limit_does_not_use_up_the_retry_of_an_outage(self):
+        provider, calls = self.provider(ModelError("HTTP 429", retryable=True, status=429),
+                                        ModelError("HTTP 500", retryable=True, status=500), "ok")
+        stats, _ = self.run_with(provider)
+        self.assertEqual((len(calls), stats["errors"]), (3, []))
+
     def test_client_errors_are_not_retried(self):
         provider, calls = self.provider(ModelError("HTTP 400"), "ok")
         stats, _ = self.run_with(provider)
@@ -285,7 +314,7 @@ class RetryTests(TestCase):
 
 
 class EmptyResponseTests(TestCase):
-    def serve(self, status, body):
+    def serve(self, status, body, **headers):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import threading
         class Handler(BaseHTTPRequestHandler):
@@ -293,6 +322,8 @@ class EmptyResponseTests(TestCase):
                 self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
+                for name, value in headers.items():
+                    self.send_header(name.replace("_", "-"), value)
                 self.end_headers()
                 self.wfile.write(body)
             def log_message(self, *args):
@@ -316,6 +347,15 @@ class EmptyResponseTests(TestCase):
         with self.assertRaises(RequestError) as caught:
             json_request(self.serve(500, b'{"error":"upstream"}'), method="POST", body={})
         self.assertIsNone(caught.exception.reason)
+
+    def test_the_requested_wait_reaches_the_review(self):
+        from codemurphy.providers import call
+        cfg = load_config({"models": [{"id": "m", "model": "fixture", "api_key_env": None, "base_url": "http://127.0.0.1"}]})
+        for header, expected in (("7", 7), ("Wed, 21 Oct 2026 07:28:00 GMT", None), ("-1", None)):
+            url = self.serve(429, b'{"error":"slow down"}', Retry_After=header)
+            with self.subTest(header=header), self.assertRaises(ModelError) as caught:
+                call(replace(cfg.models[0], base_url=url), "s", "{}", 5)
+            self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, expected))
 
     def test_empty_response_is_reported_and_not_retried(self):
         from codemurphy.providers import EMPTY_RESPONSE_ERROR, call

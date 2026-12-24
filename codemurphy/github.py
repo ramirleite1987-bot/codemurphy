@@ -1,6 +1,7 @@
 """Read PRs from GitHub and publish reviews against a stable snapshot."""
 import base64
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 import hashlib
 import re
 
@@ -452,6 +453,31 @@ def posted_fingerprints(api, pull, publisher):
         if len(comments) < 100:
             return seen
     raise GitHubError("Too many review comments to deduplicate safely")
+
+
+def recent_comments(api, repo, days, *, now=None):
+    """Review comments on every PR of the repository updated in the last `days` days, newest first (at most 1000)."""
+    since = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    found = []
+    for page in range(1, 11):
+        comments = api.request(f"/repos/{repo}/pulls/comments?sort=created&direction=desc&since={since}"
+                               f"&per_page=100&page={page}")
+        if not isinstance(comments, list):
+            raise GitHubError("Invalid GitHub review comment list")
+        found.extend(comments)
+        if len(comments) < 100:
+            break
+    return found
+
+
+def can_write(api, repo, login):
+    try:
+        return api.request(f"/repos/{repo}/collaborators/{login}/permission").get("permission") in ("admin", "write")
+    except GitHubError as exc:
+        # The account is gone or has no access.
+        if exc.status == 404:
+            return False
+        raise
 
 
 def _require_formal_review(pull, report, config, scope):

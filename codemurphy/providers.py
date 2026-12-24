@@ -21,10 +21,11 @@ SESSION_ID = f"codemurphy-{uuid.uuid4().hex}"
 
 
 class ModelError(RuntimeError):
-    def __init__(self, message, *, retryable=False, status=None):
+    def __init__(self, message, *, retryable=False, status=None, retry_after=None):
         super().__init__(message)
         self.retryable = retryable
         self.status = status
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -171,7 +172,7 @@ def call(model, system, data, timeout, *, schema=None, key=None, tools=None):
             # request would do it again, so it is not retried.
             raise ModelError(EMPTY_RESPONSE_ERROR) from None
         raise ModelError(str(exc), retryable=exc.status in RETRYABLE_STATUSES,
-                         status=exc.status) from None
+                         status=exc.status, retry_after=exc.retry_after) from None
     try:
         usage = result.get("usage") or {}
         calls, message = (), None
