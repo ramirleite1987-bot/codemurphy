@@ -56,6 +56,20 @@ class ActionWarningTests(unittest.TestCase):
         self.assertEqual(annotations(model_review("desktop/app.rs", "apps/x.ts")), [])
         self.assertEqual(annotations(static_review(["**"])), [])
 
+    def test_a_withheld_approval_is_explained_and_diagnosed(self):
+        report = {"verification": {"unresolved_ids": ["a", "b"]}, "findings": []}
+        [line] = annotations(report)
+        self.assertTrue(line.startswith("::warning title=CodeMurphy::Approval withheld: 2 serious finding(s)"), line)
+        self.assertEqual(runs.diagnose(line)[0], "unconfirmed")
+        # With a confirmed finding the verdict is a request for changes, so nothing was withheld.
+        self.assertEqual(annotations({**report, "findings": [{"id": "c"}]}), [])
+
+    def test_a_verifier_that_did_not_answer_is_the_reason_and_not_its_findings(self):
+        [line] = annotations({"verification": {"reviewer": "check", "requests": 4, "failed_requests": 1,
+                                               "errors": ["HTTP 504"], "unresolved_ids": ["a"]}, "findings": []})
+        self.assertIn("check: 1/4 model requests failed (HTTP 504)", line)
+        self.assertEqual(runs.diagnose(line)[0], "provider")
+
     def test_failed_model_requests_are_still_reported(self):
         [line] = annotations({"models": {"main": {"failed_requests": 1, "requests": 2, "errors": ["HTTP 401"]}}})
         self.assertIn("main: 1/2 model requests failed (HTTP 401)", line)

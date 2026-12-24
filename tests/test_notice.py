@@ -8,19 +8,24 @@ from unittest.mock import patch
 from codemurphy.cli import main
 from codemurphy.github import GitHubError
 from codemurphy.providers import ModelError, Reply
-from codemurphy.render import markdown, notice, notice_reasons
+from codemurphy.render import UNCONFIRMED, markdown, notice, notice_reasons
 from codemurphy.review import run_review
-from test_github import BASE, HEAD, PREFIX, REPO, FakeGitHub, compare_path, comparison, pull
+from test_github import BASE, HEAD, PREFIX, REPO, FakeGitHub, compare_path, comparison, pull, review_provider
 
 PUBLISHER = "codemurphy-review[bot]"
 THREAD = f"/repos/{REPO}/issues/5/comments"
 MARK = "<!-- codemurphy-notice -->"
 CLEAN = Reply('{"findings": []}', 1, 1)
+SECOND = {"models": [{"id": "main", "model": "reviewer"}, {"id": "check", "model": "verifier"}],
+          "verify_with": "check", "approval": {"require_addressed": False}}
 
 
 def entry(path="x.py", lines=1):
     return {"filename": path, "additions": lines, "deletions": 0,
             "patch": f"@@ -0,0 +1,{lines} @@\n" + "".join(f"+value_{i} = {i}\n" for i in range(lines))}
+
+
+TEST_MODE = {"filename": "x.py", "additions": 1, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+test = True"}
 
 
 def comment(body, login=PUBLISHER, number=7):
@@ -41,13 +46,13 @@ class Api(FakeGitHub):
 
 class NoticeTests(TestCase):
     def run_cli(self, *, lines=1, files=None, conversation=(), reviews=(), draft=False, refuse=False, reply=CLEAN,
-                flags=("--publish",), **review):
+                flags=("--publish",), models=({"id": "m", "provider": "openai-compatible", "model": "x"},), **review):
         files = files or [entry(lines=lines)]
         api = Api({PREFIX: pull(count=len(files), draft=draft), compare_path(BASE): comparison(BASE, files),
                    PREFIX + "/reviews?per_page=100&page=1": list(reviews),
                    THREAD + "?per_page=100&page=1": list(conversation)})
         api.notices, api.refuse = [], refuse
-        config = {"models": [{"id": "m", "provider": "openai-compatible", "model": "x"}],
+        config = {"models": list(models),
                   "review": {"language": "Português do Brasil",
                              "approval": {"require_verifier": False, "require_addressed": False}, **review}}
         api.blob = lambda *args, **kwargs: json.dumps(config).encode()
@@ -55,7 +60,7 @@ class NoticeTests(TestCase):
         def provider(*args):
             if isinstance(reply, Exception):
                 raise reply
-            return reply
+            return reply(*args) if callable(reply) else reply
         env = {"CODEMURPHY_GITHUB_TOKEN": "fixture", "OPENAI_API_KEY": "fixture",
                "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": REPO, "GITHUB_RUN_ID": "42"}
         out = StringIO()
@@ -98,6 +103,27 @@ class NoticeTests(TestCase):
         self.assertIn("1 de 1 chamadas ao modelo falharam", body)
         self.assertNotIn("provider detail", body)
 
+    def test_a_serious_finding_nobody_confirmed_is_shown_with_its_line(self):
+        code, report, reviews, [(_, _, body)] = self.run_cli(
+            files=[TEST_MODE], reply=review_provider(1, confirm=False, severity="critical", confidence=.5), **SECOND)
+        self.assertEqual((code, reviews, len(report["verification"]["unresolved_ids"])), (2, [], 1))
+        self.assertIn("- 1 achado(s) grave(s) sem confirmação do segundo revisor. Podem estar errados", body)
+        self.assertIn(f"  - [x\\.py:1](https://github.com/{REPO}/blob/{HEAD}/x.py#L1) · "
+                      "**This update always enables test mode** (critical · correctness). "
+                      "The flag enables test mode for production requests\\.", body)
+        self.assertNotIn("Unconfirmed serious", body)
+
+    def test_a_failed_verification_is_not_told_as_a_finding_nobody_confirmed(self):
+        code, report, reviews, [(_, _, body)] = self.run_cli(
+            files=[TEST_MODE], reply=review_provider(1, failure="check"), **SECOND)
+        self.assertEqual((code, reviews, len(report["verification"]["unresolved_ids"])), (2, [], 1))
+        self.assertIn("- A verification request failed\n", body)
+        self.assertNotIn("grave", body)
+
+    def test_a_confirmed_finding_is_a_review_and_not_a_notice(self):
+        code, _, [review], notices = self.run_cli(files=[TEST_MODE], reply=review_provider(1), **SECOND)
+        self.assertEqual((code, review["event"], notices), (0, "REQUEST_CHANGES", []))
+
     def test_later_pushes_edit_the_same_comment(self):
         others = [comment(MARK, login="someone", number=1), comment("unrelated", number=2)]
         _, _, _, notices = self.run_cli(lines=40, max_changed_lines=25,
@@ -139,6 +165,33 @@ class NoticeTextTests(TestCase):
         self.assertIn("None of the 2 file(s)", notice_reasons(report, fallback="x")[0])
         for change in ({"excluded_files": 1}, {"files": 0, "excluded_files": 0}):
             self.assertEqual(notice_reasons({**report, "coverage": {**report["coverage"], **change}}, fallback="x"), ["x"])
+
+    def waiting(self, *issues):
+        issues = [{"id": str(i), "path": "a.ts", "side": "RIGHT", "line": i + 1, "severity": "high", "category": "security",
+                   "title": "Title", "detail": "Detail.", **issue} for i, issue in enumerate(issues)]
+        report = {"primary": "m", "candidates": {"m": [*issues, {**issues[0], "id": "minor"}]},
+                  "source": {"kind": "github", "repo": REPO, "head": HEAD},
+                  "verification": {"unresolved_ids": [issue["id"] for issue in issues]}}
+        return notice_reasons(report, fallback=UNCONFIRMED)
+
+    def test_model_text_and_paths_cannot_change_the_notice(self):
+        [reason] = self.waiting({"path": "a b/(c)#1.ts", "title": "@team [x](https://evil.example)\n- done", "detail": "<!-- a"})
+        self.assertIn("/a%20b/%28c%29%231.ts#L1)", reason)
+        self.assertEqual(reason.count("\n"), 1)
+        for text in ("@team", "](https://evil", "<!--"):
+            self.assertNotIn(text, reason)
+
+    def test_a_removed_line_has_no_link_in_the_new_code(self):
+        [reason] = self.waiting({"side": "LEFT", "line": 7})
+        self.assertIn("\n  - a\\.ts:7 (LEFT) · **Title**", reason)
+        self.assertNotIn("](", reason)
+
+    def test_many_findings_are_cut_and_the_rest_is_counted(self):
+        self.assertEqual(self.waiting(*[{}] * 5)[0].count("**Title**"), 5)
+        [reason] = self.waiting(*[{}] * 7)
+        self.assertTrue(reason.startswith("7 serious finding(s)"), reason)
+        self.assertEqual(reason.count("**Title**"), 5)
+        self.assertTrue(reason.endswith("\n  - 2 more in the summary of the run."), reason)
 
     def test_unposted_findings_are_counted(self):
         text = notice(HEAD, ["r"], findings=2)

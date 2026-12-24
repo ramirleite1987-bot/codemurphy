@@ -2,8 +2,14 @@
 from html import escape
 import re
 import unicodedata
+from urllib.parse import quote
 
 from .redact import redact
+
+# The publisher's reason when only these findings hold the approval back. The notice shows them in its place.
+UNCONFIRMED = "Unconfirmed serious findings require manual review before approval"
+# At most this many in the notice; the summary of the run has them all.
+_NOTICE_FINDINGS = 5
 
 
 def safe_replacement(line, code):
@@ -160,6 +166,29 @@ def nothing_eligible(report):
     return report.get("mode") != "static" and bool(cov.get("files")) and cov["files"] == left_out
 
 
+def _unconfirmed(report):
+    """The serious findings that hold an approval back until a person looks at them."""
+    ids = set((report.get("verification") or {}).get("unresolved_ids", ()))
+    return [issue for issue in (report.get("candidates") or {}).get(report.get("primary"), ()) if issue["id"] in ids]
+
+
+def _unconfirmed_reason(issues, source, pt):
+    rows = [f"{len(issues)} achado(s) grave(s) sem confirmação do segundo revisor. Podem estar errados: confira antes "
+            "de aprovar." if pt else
+            f"{len(issues)} serious finding(s) that the second reviewer did not confirm. They may be wrong: check them "
+            "before approving."]
+    for issue in issues[:_NOTICE_FINDINGS]:
+        place = f"{plain(issue['path'])}:{issue['line']}"
+        # A removed line is not in the reviewed commit, so there is nothing to link to.
+        place = (f"[{place}](https://github.com/{source['repo']}/blob/{source['head']}/{quote(issue['path'])}"
+                 f"#L{issue['line']})" if issue["side"] == "RIGHT" else f"{place} ({issue['side']})")
+        rows.append(f"{place} · **{plain(issue['title'])}** ({plain(issue['severity'])} · {plain(issue['category'])}). "
+                    f"{plain(issue['detail'])}")
+    if (more := len(issues) - _NOTICE_FINDINGS) > 0:
+        rows.append(f"Mais {more} no resumo da execução." if pt else f"{more} more in the summary of the run.")
+    return "\n  - ".join(rows)
+
+
 def notice_reasons(report, language="English", *, fallback=None):
     """Why a run ended without a review, from the facts in its report. `fallback` is the publisher's own reason."""
     pt = _portuguese(language)
@@ -195,7 +224,8 @@ def notice_reasons(report, language="English", *, fallback=None):
         reasons.append(f"{rejected} achado(s) do modelo vieram sem evidência válida no diff." if pt else
                        f"{rejected} model finding(s) had no valid evidence in the diff.")
     if not reasons and fallback:
-        reasons.append(plain(fallback))
+        reasons.append(_unconfirmed_reason(_unconfirmed(report), report["source"], pt) if fallback == UNCONFIRMED else
+                       plain(fallback))
     if clean := len(report.get("clean_files") or ()):
         reasons.append(f"{clean} arquivo(s) já revisado(s) sem achados ficam guardados: a próxima execução continua do que "
                        "falta." if pt else
@@ -297,12 +327,10 @@ def markdown(report, *, summary=False, issues=None):
         reviewer = plain(verification['reviewer'])
         if escalated := verification.get("escalated_ids"):
             lines.append(f"\nSent {len(escalated)} serious findings below the confidence threshold for verification.")
-        if unresolved := set(verification.get("unresolved_ids", ())):
-            if not (summary and report["private_context"]):
-                for issue in report["candidates"][report["primary"]]:
-                    if issue["id"] in unresolved:
-                        lines.append(f"\nManual review required at {plain(issue['path'])}:{issue['line']} "
-                                     f"({issue['side']}) · {plain(issue['title'])}")
+        if not (summary and report["private_context"]):
+            for issue in _unconfirmed(report):
+                lines.append(f"\nManual review required at {plain(issue['path'])}:{issue['line']} "
+                             f"({issue['side']}) · {plain(issue['title'])}")
         if not verification["requests"]:
             lines.append(f"\nVerifier ({reviewer}) not called: no eligible primary findings.")
         else:
