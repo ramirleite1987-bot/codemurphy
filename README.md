@@ -376,8 +376,11 @@ que não coube, nenhum arquivo dentro de `include`, falha do modelo ou limite po
 hora), o CodeMurphy deixa um comentário no PR com o motivo e o link da execução. É um só comentário por PR,
 atualizado a cada push e marcado como concluído quando a revisão sai.
 
-Uma chamada que falha com HTTP 429 ou 5xx é repetida uma vez, após 1 segundo,
-se o prazo ainda deixar tempo. Quando o provedor avisa que o modelo não escreveu
+Uma chamada que falha com HTTP 5xx é repetida uma vez, após 1 segundo, se o prazo
+ainda deixar tempo. Com HTTP 429 (limite de uso do provedor), ela espera cada vez mais,
+de 2 a 45 segundos, por até cinco vezes, ou o tempo que o provedor pedir em `Retry-After`; um
+pedido acima de 60 segundos indica cota esgotada e encerra a chamada. Se o 429
+persistir, reduza `max_parallel`. Quando o provedor avisa que o modelo não escreveu
 nenhuma resposta (por exemplo, a Cline devolve HTTP 500 com "empty response
 content" quando o modelo gasta todos os tokens raciocinando), a chamada não é
 repetida e o erro diz isso. Quando alguma chamada falha, a Action também

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+from random import uniform
 import re
 import time
 from uuid import uuid4
@@ -428,6 +429,21 @@ def percentile95(values):
 DEADLINE_ERROR = "Review deadline reached before this request"
 _MIN_REQUEST_SECONDS = 5
 _RETRY_PAUSE = 1
+# A rate limit clears by waiting, and parallel batches hit it together: wait longer each time, at different moments.
+_RATE_LIMIT_WAITS = (2, 5, 10, 20, 30)
+_MAX_RETRY_AFTER = 60
+
+
+def _pause(exc, retried, waits):
+    """Seconds to wait before repeating a failed request, or None to give up.
+
+    `retried` says whether this batch already repeated a request, `waits` how often this one hit the rate limit.
+    """
+    if exc.status == 429:
+        if waits >= len(_RATE_LIMIT_WAITS) or (exc.retry_after or 0) > _MAX_RETRY_AFTER:
+            return None  # A longer wait means a spent quota, not a busy minute.
+        return max(exc.retry_after or 0, _RATE_LIMIT_WAITS[waits]) * uniform(1, 1.5)
+    return _RETRY_PAUSE if exc.retryable and not retried else None
 
 
 class _Explorer:
@@ -446,24 +462,31 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
     """
     started = time.perf_counter()
     replies = []
-    retried = False
+    retries = 0
+    failed_once = False
     repaired = 0
     session = Session(explorer.repository, prefix=ref_prefix) if explorer else None
     data = data(session) if callable(data) else data
 
     def ask(system, data, tools=None, schema=schema):
-        nonlocal retried
+        nonlocal retries, failed_once
+        waits = 0
         while True:
             try:
                 reply = _call(model, system, data, config, provider, schema, deadline, tools)
                 break
             except ModelError as exc:
-                # One more try for a provider-side failure, and only while the deadline leaves room for it.
-                if retried or not exc.retryable or (
-                        deadline is not None and deadline - time.perf_counter() < _MIN_REQUEST_SECONDS + _RETRY_PAUSE):
+                # Only a provider-side failure is repeated, and only while the deadline leaves room for it.
+                pause = _pause(exc, failed_once, waits)
+                if pause is None or (
+                        deadline is not None and deadline - time.perf_counter() < _MIN_REQUEST_SECONDS + pause):
                     raise
-                retried = True
-                time.sleep(_RETRY_PAUSE)
+                if exc.status == 429:
+                    waits += 1
+                else:
+                    failed_once = True
+                retries += 1
+                time.sleep(pause)
         replies.append(reply)
         stop = getattr(reply, "stop_reason", None)
         if stop == "output_limit":
@@ -507,7 +530,7 @@ def _request(model, system, data, config, provider, parse, schema, deadline=None
         error = None
     except ModelError as exc:
         issues, rejected, filtered = [], Counter(), 0
-        error = f"{exc} (after a retry)" if retried else str(exc)
+        error = str(exc) + (f" (after {retries} retries)" if retries > 1 else " (after a retry)" if retries else "")
     if session:
         session.turns = len(replies)
     ended = time.perf_counter()
