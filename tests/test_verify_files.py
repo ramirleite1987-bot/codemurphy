@@ -16,7 +16,7 @@ from codemurphy.diff import parse_patch
 from codemurphy.explore import Repository, Session, ToolError
 from codemurphy.github import PullFiles
 from codemurphy.gitlocal import GitError
-from codemurphy.providers import Reply
+from codemurphy.providers import ModelError, Reply
 from codemurphy.review import _candidate_files, _mentions, _Pack, run_review
 
 from test_explore import Project
@@ -102,6 +102,26 @@ class VerifierTests(Project):
             self.assertEqual(len(report["findings"]), kept)
             self.assertIn("reject a finding that this code contradicts", self.sent[1][1])
             self.assertEqual(len(self.sent[1][2]["candidate_files"]), 1)
+
+    def test_a_file_that_is_too_much_for_the_verifier_is_left_out(self):
+        for options, requests, failed in (({"split_batches": True}, [True, False], 0), ({}, [True], 1),
+                                          ({"split_batches": True, "verify_files": False}, [False], 1)):
+            seen = []
+
+            def provider(model, system, data, timeout, **_):
+                data = json.loads(data)
+                if model.id == "main":
+                    return answer(findings=[finding("src/cart.ts", 2, LINE)])
+                seen.append("candidate_files" in data)
+                self.assertEqual("candidate_files" in system, seen[-1])
+                if seen[-1] or not options.get("verify_files", True):
+                    raise ModelError("empty", too_much=True)
+                return answer(confirmed=[{"id": data["candidates"][0]["id"], "quote": LINE}])
+            cfg = config(**{"verify_files": True, **options})
+            with self.subTest(options=options):
+                report = run_review(cfg, self.files, provider=provider, repository=Repository(self.root, self.head, self.files, cfg))
+                self.assertEqual((seen, report["verification"]["failed_requests"], len(report["findings"])),
+                                 (requests, failed, 1 - failed))
 
     def test_off_sends_what_it_sent_before(self):
         report = self.review(verify_files=False, verdict={"verdict": "unproven", "evidence": {}})

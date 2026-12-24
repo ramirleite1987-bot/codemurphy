@@ -1,8 +1,11 @@
 """review.reuse_unchanged: a file that did not change since the last review of its PR keeps the result."""
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 from dataclasses import replace
 from io import StringIO
 import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -18,7 +21,9 @@ from codemurphy.reuse import PREFIX as LINE
 from codemurphy.reuse import Memory
 from codemurphy.review import run_review
 from codemurphy.telemetry import REVIEW_EVENT, review_events
+from examples.benchmark.pushes import replay
 
+from test_batch_size import rows_of
 from test_github import BASE, PREFIX, REPO, comparison, pull
 from test_notice import PUBLISHER, THREAD, Api, entry
 from test_review_stages import added, answer, config, finding
@@ -223,22 +228,25 @@ class Pr:
         self.reviews, self.comments = [], []
 
     def run(self, head, files, *, bad=(), broken=(), mode="approve-reject", flags=("--publish",), draft=False):
+        """The reviewer finds a defect in the first line of the `bad` files and in any line with a BUG."""
         api = Api({PREFIX: pull(head=head, count=len(files), draft=draft),
                    f"/repos/{REPO}/compare/{BASE}...{head}?per_page=1": comparison(BASE, files),
                    PREFIX + "/files?per_page=100&page=1": files,
                    PREFIX + "/reviews?per_page=100&page=1": list(self.reviews),
                    PREFIX + "/comments?per_page=100&page=1": [], THREAD + "?per_page=100&page=1": list(self.comments)})
-        api.notices, sent = [], []
+        api.notices, sent, sizes = [], [], []
         settings = {"models": [{"id": "m", "provider": "openai-compatible", "model": "x"}], "review": self.review}
         api.blob = lambda *args, **kwargs: json.dumps(settings).encode()
 
         def provider(model, system, data, timeout, **_):
-            rows = json.loads(data)["diff"]
-            paths = {row[0] for row in rows}
+            rows = list(rows_of(json.loads(data)))
+            paths = {path for path, *_ in rows}
             sent.extend(sorted(paths))
+            sizes.append(len(system) + len(data))
             if paths & set(broken):
                 raise ModelError("HTTP 500")
-            return answer(findings=[finding(x, 1, next(row[4] for row in rows if row[0] == x)) for x in paths & set(bad)])
+            return answer(findings=[finding(path, line, text) for path, _, line, text in rows
+                                    if path in bad and line == 1 or "BUG" in text])
         out = StringIO()
         with patch.dict("os.environ", {"CODEMURPHY_GITHUB_TOKEN": "t", "OPENAI_API_KEY": self.key}, clear=True), \
              patch("codemurphy.cli.GitHub", return_value=api), redirect_stdout(out), \
@@ -251,7 +259,7 @@ class Pr:
                 "COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}[review["event"]]})
         for _, _, body in api.notices:
             self.comments = [{"id": 7, "user": {"login": PUBLISHER}, "body": body}]
-        return SimpleNamespace(code=code, report=json.loads(out.getvalue()), sent=sent, review=review,
+        return SimpleNamespace(code=code, report=json.loads(out.getvalue()), sent=sent, sizes=sizes, review=review,
                                notice=api.notices[-1][2] if api.notices else None)
 
 
@@ -376,3 +384,58 @@ class GitHubTests(TestCase):
             result = pr.run(FIRST, [self.a])
         self.assertEqual(result.review["event"], "APPROVE")
         self.assertLess(len(result.review["body"]), 2000)
+
+
+class TogetherTests(TestCase):
+    """Everything that sends less to the model, on the same three pushes of a PR."""
+
+    @staticmethod
+    def file(path, *lines):
+        lines = [f"{line} {path}" for line in lines]
+        return {"filename": path, "additions": len(lines), "deletions": 0,
+                "patch": f"@@ -0,0 +1,{len(lines)} @@\n" + "\n".join("+" + line for line in lines)}
+
+    def test_the_same_defects_are_found_with_less_than_half_of_the_text(self):
+        def source(name, *bugs, edits=0):
+            return self.file(f"src/{name}/{name}.ts", *(f"step({i}); // {'BUG' if i in bugs else 'fine'}" for i in range(30 + edits)))
+        quiet = [source(name) for name in ("anchor", "border", "corner", "driver", "engine", "folder")]
+        tests = [self.file(f"src/{name}/{name}.test.ts", *(f"check({i});" for i in range(30))) for name in ("anchor", "border")]
+        lock = self.file("yarn.lock", *(f"package-{i}" for i in range(60)))
+        pushes = ((FIRST, [*quiet, source("garden", 3, 17), source("hammer", 8), *tests, lock]),
+                  (SECOND, [*quiet, source("garden", 17), source("hammer", edits=2), *tests, lock]),
+                  (THIRD, [*quiet[1:], source("anchor", 30, edits=1), source("garden"), source("hammer", edits=2), *tests, lock]))
+        today = Pr(reuse_unchanged=False, chunk_chars=2000, max_batches=32)
+        less = Pr(skip_files=["tests", "generated"], compact_diff=True, split_batches=True, chunk_chars=4000)
+        calls, text, found = [0, 0], [0, 0], []
+        for head, files in pushes:
+            runs = [pr.run(head, files) for pr in (today, less)]
+            defects, same = ({(x["path"], x["line"]) for x in run.report["findings"]} for run in runs)
+            self.assertEqual((defects, runs[0].review["event"]), (same, runs[1].review["event"]))
+            found.append(len(defects))
+            for i, run in enumerate(runs):
+                self.assertFalse(run.report["coverage"]["partial"])
+                calls[i] += len(run.sizes)
+                text[i] += sum(run.sizes)
+        self.assertEqual(found, [3, 1, 1])
+        self.assertLess(calls[1], calls[0] / 4)
+        self.assertLess(text[1], text[0] / 2)
+
+    def test_the_example_replays_each_push_with_what_the_one_before_left(self):
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        def push(**files):
+            for name, count in files.items():
+                Path(f"{name}.py").write_text("".join(f"{name}_{i} = {i}\n" for i in range(count)))
+            git("add", ".")
+            git("commit", "--allow-empty", "-qm", "push")
+            return git("rev-parse", "HEAD")
+        with TemporaryDirectory() as folder, chdir(folder):
+            git("init", "-q")
+            base = push()
+            pushes = [(base, push(border=5, corner=5)), (base, push(corner=6))]
+            today, less = [replay(config(two=False, reuse_unchanged=value), 1, pushes) for value in (False, True)]
+        self.assertEqual([(x["pushes"], x["eligible_lines"], x["reviewed_lines"], x["reused_lines"], x["partial"])
+                          for x in (today, less)], [(2, 21, 21, 0, 0), (2, 21, 16, 5, 0)])
+        self.assertLess(less["input_chars"], today["input_chars"])

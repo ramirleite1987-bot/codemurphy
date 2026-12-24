@@ -989,11 +989,26 @@ def _fact_check_batch(model, pack, issues, config, provider, deadline=None, expl
     return row._replace(refuted=tuple(refuted))
 
 
+class _Check(NamedTuple):
+    """What one verification request is about."""
+    issues: list
+    # Whether it can read the repository, at least the files of these findings.
+    files: bool
+
+
+def _check(item, model, pack, config, provider, deadline, explorer):
+    verify = _fact_check_batch if config.verify_policy == "refute" else _verify_batch
+    return verify(model, pack, item.issues, config, provider, deadline, explorer if item.files else None)
+
+
 def _verification(pool, model, packs, issues, config, provider, deadline=None, explorer=None):
     """The report of the second review and, by the position of the pack, the rows of its requests."""
-    def halve(proposals):
-        middle = len(proposals) // 2
-        return (proposals[:middle], proposals[middle:]) if middle else ()
+    def halve(item):
+        middle = len(item.issues) // 2
+        if middle:
+            return item._replace(issues=item.issues[:middle]), item._replace(issues=item.issues[middle:])
+        # One finding with its file was too much: an opinion on the diff alone is better than none.
+        return (item._replace(files=False),) if item.files else ()
     jobs = []
     checked = withheld = 0
     for index, pack in enumerate(packs):
@@ -1004,9 +1019,10 @@ def _verification(pool, model, packs, issues, config, provider, deadline=None, e
                                                             -x["confidence"], x["id"]))[:12]
         checked += len(proposals)
         withheld += len(unique) - len(proposals)
-        check = partial(_fact_check_batch if config.verify_policy == "refute" else _verify_batch, model, pack,
-                        config=config, provider=provider, deadline=deadline, explorer=explorer)
-        jobs.append((index, pool.submit(_divide, pool, check, halve, proposals, config.split_batches and _SPLIT_LEVELS)))
+        check = partial(_check, model=model, pack=pack, config=config, provider=provider, deadline=deadline,
+                        explorer=explorer)
+        jobs.append((index, pool.submit(_divide, pool, check, halve, _Check(proposals, explorer is not None),
+                                        config.split_batches and _SPLIT_LEVELS)))
     completed = {index: job.result() for index, job in jobs}
     rows = [row for outcome in completed.values() for row in outcome.rows]
     policy = {}
