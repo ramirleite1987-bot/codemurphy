@@ -274,6 +274,9 @@ def markdown(report, *, summary=False, issues=None):
             lines.append(f"\nSecond review ({reviewer}): "
                          f"{verification['confirmed']}/{verification['checked']} confirmed, "
                          f"{verification['failed_requests']} failed batches, {verification['withheld']} beyond the cap.")
+            if verification.get("policy") == "refute":
+                lines.append(f"{len(verification['refuted'])} findings were disproved by the code; "
+                             f"{len(verification['unproven_ids'])} of the kept ones could not be proved or disproved.")
             if (billed := verification.get("billed_usd")) is not None:
                 lines.append(f"Second review billed: USD {billed:.6f}.")
         if report["mode"] == "compare":

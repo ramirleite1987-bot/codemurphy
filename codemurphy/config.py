@@ -18,6 +18,8 @@ SEVERITIES = ("low", "medium", "high", "critical")
 # Where the caller workflow runs the review jobs. The settings action (settings/action.yml) maps each name to
 # fixed runner labels, so a config can only choose among these.
 RUNNERS = ("github", "vps", "vps-review")
+# What a finding needs from the second reviewer to be published (review.verify_policy).
+VERIFY_POLICIES = ("confirm", "refute")
 # GitHub review modes the caller workflow can pass to the Action (workflow.review_mode).
 WORKFLOW_REVIEW_MODES = ("comment", "approve-reject")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}/[A-Za-z0-9_.-]{1,100}\Z")
@@ -146,6 +148,16 @@ class Explore:
     max_chars: int = 120_000
 
 
+@dataclass(frozen=True)
+class LargeChanges:
+    """review.large_changes: extra passes for a change of at least `min_lines` eligible lines."""
+    min_lines: int = 200
+    # One request over the whole diff lists the risks that each batch must check.
+    plan: bool = True
+    # The primary model looks again at every batch, knowing what was already reported.
+    second_round: bool = False
+
+
 # Points a confirmed finding takes off the 0-100 approval score, by severity.
 DEFAULT_PENALTIES = (("low", 2), ("medium", 10), ("high", 30), ("critical", 100))
 
@@ -207,6 +219,15 @@ class Config:
     github_suggestions: bool = False
     python_files: tuple[str, ...] = ()
     explore: Explore | None = None
+    # "confirm" publishes only what the verifier proves; "refute" drops only what it disproves with a real line.
+    verify_policy: str = "confirm"
+    # Ask the model once to correct findings rejected for a wrong line, citation or format.
+    repair_findings: bool = False
+    # Put related files (a test and its subject, a module and who imports it) in the same batch when they fit.
+    group_files: bool = False
+    # Add the built-in checklist of each language in the batch to the policy.
+    checklists: bool = False
+    large_changes: LargeChanges | None = None
     # Settings for the caller workflow, kept here so the panel can change them by pull request:
     # workflow.review turns the model review on or off; workflow.runner picks where the jobs run.
     workflow_review: bool = True
@@ -234,6 +255,11 @@ class Config:
             if matching:
                 matches.append((index, patterns, text, matching))
         return matches
+
+    def same_model_verifier(self):
+        """Whether the second reviewer is the primary model again: a second look, not an independent opinion."""
+        names = {model.id: model.model.casefold() for model in self.models}
+        return self.verify_with is not None and names[self.verify_with] == names[self.primary]
 
     def instructions_for(self, paths):
         return tuple((patterns, text) for _, patterns, text, _ in self.matched_rules(paths))
@@ -354,6 +380,18 @@ def _explore(value):
                    integer(value.get("max_chars", 120_000), "context.explore.max_chars", 4000, 1_000_000))
 
 
+def _large_changes(value, verifier):
+    if type(value) is bool:
+        return LargeChanges(second_round=verifier is not None) if value else None
+    obj(value, "min_lines plan second_round", "review.large_changes")
+    plan, second = value.get("plan", True), value.get("second_round", verifier is not None)
+    if type(plan) is not bool or type(second) is not bool:
+        raise ConfigError("review.large_changes.plan and second_round must be booleans")
+    if second and verifier is None:
+        raise ConfigError("review.large_changes.second_round requires review.verify_with")
+    return LargeChanges(integer(value.get("min_lines", 200), "review.large_changes.min_lines", 1, 1_000_000), plan, second)
+
+
 def _approval(value):
     obj(value, "min_score penalties require_addressed human_threads check_threads require_verifier", "review.approval")
     flags = {}
@@ -381,7 +419,8 @@ def load_config(raw=None):
     review = obj(raw.get("review", {}), "categories include exclude include_pr_text language instructions rules min_severity "
                  "min_confidence max_comments chunk_chars max_diff_chars max_context_chars max_batches "
                  "max_parallel timeout structured_comments anchored_evidence verify_with verify_paths deadline max_changed_lines "
-                 "skip_bots skip_label max_reviews_per_hour github_suggestions approval", "review")
+                 "skip_bots skip_label max_reviews_per_hour github_suggestions approval verify_policy "
+                 "repair_findings group_files checklists large_changes", "review")
     context = obj(raw.get("context", {}), "files linked excerpts python_files explore", "context")
     workflow = obj(raw.get("workflow", {}), "review runner publish review_mode", "workflow")
     workflow_publish = workflow.get("publish", False)
@@ -415,8 +454,17 @@ def load_config(raw=None):
         if not isinstance(verifier, str) or verifier not in ids:
             raise ConfigError("review.verify_with must be a configured model ID or null")
         by_id = {m.id: m for m in models}
-        if by_id[primary].model.casefold() == by_id[verifier].model.casefold():
-            raise ConfigError("review.verify_with must use a different model from the primary")
+        # A second look by the same model is only accepted when the project chooses the policy explicitly.
+        if "verify_policy" not in review and by_id[primary].model.casefold() == by_id[verifier].model.casefold():
+            raise ConfigError("review.verify_with must use a different model from the primary, "
+                              "unless review.verify_policy is set")
+    verify_policy = review.get("verify_policy", "confirm")
+    if verify_policy not in VERIFY_POLICIES or "verify_policy" in review and verifier is None:
+        raise ConfigError("review.verify_policy must be confirm or refute and requires review.verify_with")
+    flags = {key: review.get(key, False) for key in ("repair_findings", "group_files", "checklists")}
+    for key, value in flags.items():
+        if type(value) is not bool:
+            raise ConfigError(f"review.{key} must be a boolean")
     categories = tuple(array(review.get("categories", list(RUBRIC)), "categories", len(RUBRIC)))
     if not categories or any(not isinstance(c, str) or c not in RUBRIC for c in categories) or len(set(categories)) != len(categories):
         raise ConfigError("Review categories must be distinct rubric keys")
@@ -477,6 +525,7 @@ def load_config(raw=None):
                   max_changed_lines=bounded("max_changed_lines", 0, 0, 1_000_000), skip_bots=skip_bots,
                   skip_label=skip_label, max_reviews_per_hour=bounded("max_reviews_per_hour", 0, 0, 100),
                   files=files, linked=linked, excerpts=excerpts, python_files=python_files,
-                  explore=_explore(context.get("explore", False)),
+                  explore=_explore(context.get("explore", False)), verify_policy=verify_policy, **flags,
+                  large_changes=_large_changes(review.get("large_changes", False), verifier),
                   workflow_review=workflow_review, workflow_runner=workflow_runner,
                   workflow_publish=workflow_publish, workflow_review_mode=workflow_review_mode, approval=approval)

@@ -177,6 +177,10 @@ def _github(args):
     else:
         config = load_config()
     _requires_models(config, args)
+    if (formal and args.publish and not args.static_only and config.same_model_verifier() and
+            (config.approval is None or config.approval.require_verifier)):
+        raise ConfigError("approve-reject needs a different model in review.verify_with, "
+                          "or review.approval.require_verifier false")
     def skip(reason):
         _emit({"schema": 1, "skipped": reason, "review_mode": args.review_mode}, args)
         return 0
