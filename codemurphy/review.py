@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from . import factcheck, lessons, plan as planning
 from .checklists import checklists_for
-from .config import RUBRIC, SEVERITIES, match_path
+from .config import RUBRIC, SEVERITIES, is_test, match_path, sensitive_path
 from .context import ReferenceIndex
 from .diff import halves, make_batches, scan_coverage, scan_lines
 from .explore import GUIDE, MAX_LINES, MAX_RESULT_CHARS, SUBMIT, Session, ToolError, converse
@@ -121,8 +121,13 @@ _PLAN_POLICY = ("plan in the user JSON was written by a model after a quick look
 _CHECKLIST_POLICY = ("Use each checklist only for files matching its paths. look_for lists common defects, not defects "
                      "known to be here. Follow before_reporting before any finding of that kind.")
 _SKIPPED_TESTS_POLICY = ("The change also edits test files that are not in the diff below. Do not report missing, weak or "
-                         "outdated tests.")
+                         "outdated tests, or confirm such a finding, unless the test file is in the diff.")
+_ALSO_CHANGED_POLICY = ("also_changed lists files that this change edits too and that are not in the diff below; context, "
+                        "if it quotes them, has their earlier version. Do not report, or confirm, that one of them is "
+                        "missing, outdated or in conflict with the diff, unless you are shown its new text.")
 _POLICY = "\nTrusted project policy:\n"
+# A line break or a tab inside a JSON string.
+_ESCAPED_SPACE = re.compile(r"\\[nrt]")
 _ROWS = re.compile(r"\[path, side, line, kind, text(?:, anchor_id)?\]")
 
 
@@ -214,8 +219,9 @@ def config_fingerprint(config):
     return _hash(data)
 
 
-def _system(config, rules, refs, paths=(), *, planned=False, answers=(), skipped_tests=False):
-    rubric = {c: RUBRIC[c] for c in config.categories if not (skipped_tests and c == "tests")}
+def _system(config, rules, refs, paths=(), *, planned=False, answers=(), skipped_tests=False, also_changed=False):
+    rubric = {c: RUBRIC[c] for c in config.categories
+              if not (skipped_tests and c == "tests" and not any(map(is_test, paths)))}
     policy = {"language": config.language, "rubric": rubric,
               "instructions": redact(config.instructions),
               "path_instructions": [{"paths": patterns, "instructions": redact(text)}
@@ -234,6 +240,8 @@ def _system(config, rules, refs, paths=(), *, planned=False, answers=(), skipped
         policy["earlier_answers"] = lessons.POLICY
     if skipped_tests:
         policy["skipped_tests"] = _SKIPPED_TESTS_POLICY
+    if also_changed:
+        policy["also_changed"] = _ALSO_CHANGED_POLICY
     system, example = (_ANCHORED_SYSTEM, _ANCHORED_EXAMPLE) if config.anchored_evidence else (_SYSTEM, _EXAMPLE)
     if config.github_suggestions:
         policy["replacement"] = ("Use an empty string unless a single RIGHT addition can be fixed entirely "
@@ -735,6 +743,8 @@ class _Pack(NamedTuple):
     anchors: dict
     by_id: dict
     refs: dict
+    # How a finding can name the test files of the change that the models do not see (_unseen_tests).
+    unseen_tests: tuple = ()
 
 
 def _diff(batch, config, anchor_ids):
@@ -750,8 +760,35 @@ def _diff(batch, config, anchor_ids):
             for path, lines in groupby(batch, key=lambda line: line.path)]
 
 
-def _pack(batch, config, references, *, pr_text=None, repository=None, plan=None, answered=(), skipped_tests=False):
-    """What the models receive for a batch and its entry in the report, or None if no line can hold a finding."""
+def _named(paths, text):
+    """The paths that a text names in full, and not as part of a longer one."""
+    return [path for path in paths if path in text and
+            re.search(rf"(?:^|[^\w./@-])(?:\./)?{re.escape(path)}(?!\.?[\w/-])", text)]
+
+
+def _unseen_tests(changed, seen):
+    """How a finding can name the changed tests that no request shows: by path, or by a file name only a test has."""
+    names = {path.rsplit("/", 1)[-1] for path in seen}
+    tests = [path for path in changed if path not in seen and is_test(path)]
+    return tuple(dict.fromkeys(name for path in tests for name in (path, path.rsplit("/", 1)[-1])
+                               if name not in names and is_test(name)))
+
+
+def _guesses_test(issue, tests):
+    """Whether a finding says what one of these unseen tests does, which only the project's CI can tell.
+
+    A changed line that names the test is different: it can be wrong by itself, for example by leaving the test out of a job.
+    """
+    return bool(issue["category"] == "tests" and _named(tests, f"{issue['title']}\n{issue['detail']}")
+                and not _named(tests, issue["evidence"]))
+
+
+def _pack(batch, config, references, *, pr_text=None, repository=None, plan=None, answered=(), skipped_tests=False,
+          changed=(), unseen_tests=()):
+    """What the models receive for a batch and its entry in the report, or None if no line can hold a finding.
+
+    `changed` holds the paths of the whole change.
+    """
     anchors = {(x.path, x.side, x.number): x for x in batch if x.changed and x.text.strip()}
     if config.anchored_evidence and not anchors:
         return None
@@ -770,8 +807,16 @@ def _pack(batch, config, references, *, pr_text=None, repository=None, plan=None
     answers = lessons.select(answered, batch, config.learn.max_items) if config.learn else []
     if answers:
         data["earlier_answers"] = [x.payload() for x in answers]
-    system = _system(config, rules, relevant, paths, planned=plan is not None, answers=answers,
+    prompt = partial(_system, config, rules, relevant, paths, planned=plan is not None, answers=answers,
                      skipped_tests=skipped_tests)
+    system, body = prompt(), json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    # A model judges the files it knows by name, for example from a comment in the diff. Say which of them the change edits
+    # too, and nothing about the others: no name leaves the repository because of this list.
+    readable = repository.patches if repository else ()
+    unseen = [path for path in changed if path not in paths and path not in readable]
+    if named := _named(unseen, _ESCAPED_SPACE.sub(" ", system + body)):
+        system = prompt(also_changed=True)
+        body = json.dumps({**data, "also_changed": named}, ensure_ascii=False, separators=(",", ":"))
     trace = {
         "diff_paths": paths,
         "references": [{"id": ref.id, "repo": ref.repo, "commit": ref.commit, "path": ref.path,
@@ -781,10 +826,10 @@ def _pack(batch, config, references, *, pr_text=None, repository=None, plan=None
         "rules": [{"index": index, "patterns": [redact(pattern) for pattern in patterns],
                    "matched_paths": matching} for index, patterns, _, matching in rules],
         **({"earlier_answers": [x.url for x in answers]} if answers else {}),
+        **({"also_changed": named} if named else {}),
         "reviewers": {},
     }
-    return _Pack(tuple(batch), system, json.dumps(data, ensure_ascii=False, separators=(",", ":")), anchors, by_id,
-                 {x.id: x for x in relevant}), trace
+    return _Pack(tuple(batch), system, body, anchors, by_id, {x.id: x for x in relevant}, unseen_tests), trace
 
 
 def _review_batch(model, pack, config, provider, deadline=None, *, formal=False, explorer=None, reported=None):
@@ -796,13 +841,15 @@ def _review_batch(model, pack, config, provider, deadline=None, *, formal=False,
     failures = []
     anchors = pack.by_id if config.anchored_evidence else pack.anchors
     prefix = "explored" if any(key.startswith("repo:") for key in refs) else "repo"
-    return _request(model, system, data, config, provider,
-                    lambda content, read: _result(content, anchors, {**refs, **read}, config, model.id, formal=formal,
-                                                  failures=failures),
-                    _finding_schema(config, anchors) if model.json_schema or explorer else None, deadline, explorer,
-                    ref_prefix=prefix,
-                    repair=_repair(system, data, anchors, refs, config, model.id, failures, formal=formal)
-                    if config.repair_findings else None)
+    row = _request(model, system, data, config, provider,
+                   lambda content, read: _result(content, anchors, {**refs, **read}, config, model.id, formal=formal,
+                                                 failures=failures),
+                   _finding_schema(config, anchors) if model.json_schema or explorer else None, deadline, explorer,
+                   ref_prefix=prefix,
+                   repair=_repair(system, data, anchors, refs, config, model.id, failures, formal=formal)
+                   if config.repair_findings else None)
+    issues = [issue for issue in row.issues if not _guesses_test(issue, pack.unseen_tests)]
+    return row._replace(issues=issues, filtered=row.filtered + len(row.issues) - len(issues))
 
 
 def _confirmation(content, candidates, *, anchored=False):
@@ -1131,8 +1178,12 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
         if review_plan is None:
             warnings.append(f"The change was reviewed without a plan: {row.error}")
     if models and batches:
+        changed = [file.path for file in files if not sensitive_path(file.path) and redact(file.path) == file.path]
+        seen = {line.path for batch in batches for line in batch} | (repository.patches.keys() if repository else set())
+        unseen_tests = _unseen_tests(changed, seen)
         build = partial(_pack, config=config, repository=repository, plan=review_plan, pr_text=pr_text, answered=answered,
-                        skipped_tests="tests" in coverage.get("skipped_files", ()),
+                        skipped_tests="tests" in coverage.get("skipped_files", ()) or bool(unseen_tests),
+                        changed=changed, unseen_tests=unseen_tests,
                         references=ReferenceIndex(refs, config.max_context_chars, numbered=config.anchored_evidence))
         for number, batch in enumerate(batches, 1):
             if built := build(batch):

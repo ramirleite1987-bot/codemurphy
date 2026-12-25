@@ -91,7 +91,10 @@ de resolver ou responder, envie um novo commit ou execute o job de novo
 Em `approve-reject`, um achado `high` ou `critical` que atende a
 `min_severity` e tem evidência válida passa pela segunda opinião mesmo
 abaixo de `min_confidence`. A regra vale para o modelo principal. A
-revisão local e o modo `comment` mantêm o filtro de confiança.
+revisão local e o modo `comment` mantêm o filtro de confiança. Um achado de
+`tests` sobre um teste que o PR mudou e [nenhum modelo
+viu](../README.md#conferir-no-arquivo-e-gastar-menos) é descartado antes dessa
+etapa e não suspende a aprovação.
 
 | Resultado da verificação completa | Decisão |
 | --- | --- |
