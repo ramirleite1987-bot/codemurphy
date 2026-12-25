@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -242,15 +243,19 @@ def _github(args):
             else:
                 kept, reused = _keep(texts.result, pr, config, memory)
     with ExitStack() as cleanup:
+        def fetch(**options):
+            return cleanup.enter_context(github_repository(pr.repo, pr.head, pr.files, config, token, **options))
         repository = None
         if config.explore and reading:
             try:
-                repository = cleanup.enter_context(github_repository(pr.repo, pr.head, pr.files, config, token))
+                repository = fetch()
             except (GitError, OSError):
                 warnings = [*warnings, "The repository could not be fetched, so the review saw only the diff and the "
                                        "configured context"]
         if repository is None and config.verify_files and reading:
-            repository = PullFiles(api, pr, config)
+            # A finding that needs the rest of the repository has it fetched then: most reviews have no finding.
+            search = config.verify_files == "repository" and not config.explore
+            repository = PullFiles(api, pr, config, partial(fetch, to_search=True) if search else None)
         report = run_review(config, review_files, refs, mode=args.mode, static_only=static_only, formal=formal,
                             pr_text=pr.text, source={"kind": "github", "repo": pr.repo, "pr": pr.number,
                                                      "base": pr.base, "head": pr.head},

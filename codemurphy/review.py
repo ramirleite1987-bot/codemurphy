@@ -22,7 +22,7 @@ from .diff import halves, make_batches, scan_coverage, scan_lines
 from .explore import GUIDE, MAX_LINES, MAX_RESULT_CHARS, SUBMIT, Session, ToolError, converse
 from .patience import Patient
 from .providers import ModelError, Reply, call
-from .quotes import WHOLE, Quote, distinct
+from .quotes import WHOLE, Quote, distinct, is_comment
 from .redact import redact
 from .render import safe_replacement
 
@@ -912,8 +912,14 @@ _MENTIONS_PER_NAME = 5
 # Lines shown on each side of a candidate in a file too large to show whole, the widest that fits.
 _CANDIDATE_MARGINS = (120, 60, 30, 10)
 _FILE_HEAD = 60
-_CANDIDATE_GUIDE = ("mentions, when present, lists other lines of the changed files that use the names in the candidates, "
-                    "as path:line|text.\n")
+# With review.verify_files "repository": files the change does not touch, one line of each.
+_USES_PER_NAME = 3
+_IMPORT = re.compile(r"\s*(?:(?:import|from|use|using|include|#\s*include|require)\b|export\s*[{*])|.*\brequire\(")
+
+
+def _candidate_guide(config):
+    where = "repository" if config.verify_files == "repository" else "changed files"
+    return f"mentions, when present, lists other lines of the {where} that use the names in the candidates, as path:line|text.\n"
 
 
 def _place(issue, patch):
@@ -978,11 +984,37 @@ def _names(issue):
     return [word for word in words if f"`{word}`" in text or re.search(r"[a-z0-9][A-Z]|\w_\w", word)][:6]
 
 
+def _elsewhere(repository, names, paths, known):
+    """For each name, the lines that say most about it in the rest of the repository, one per file: a call before an
+    import or a comment, and the program before its tests."""
+    best = {name: {} for name in names}
+    for path, number, text in repository.uses(names):
+        if path in paths or (path, number) in known:
+            continue
+        for name in best.keys() & set(re.findall(r"[\w$]+", text)):
+            told = bool(is_comment(text) or _IMPORT.match(text))
+            rank = told, not re.search(rf"(?<![\w$]){re.escape(name)}\s*[(<]", text), number
+            best[name][path] = min(rank, best[name].get(path, rank))
+    folders = {part for path in paths for part in _folders(path)}
+    found = {}
+    for name, files in best.items():
+        order = sorted((is_test(path), *rank[:2], -len(folders & set(_folders(path))), path, rank[2])
+                       for path, rank in files.items())
+        found[name] = [(path, number) for *_, path, number in order[:_USES_PER_NAME]]
+    return found
+
+
+def _folders(path):
+    parts = path.split("/")[:-1]
+    return ["/".join(parts[:count]) for count in range(1, len(parts) + 1)]
+
+
 def _mentions(session, pack, issues):
     """Lines outside the batch and the files already shown that use the candidates' names.
 
     A finding that says something is never called, set or handled is often disproved in another file of the change.
     """
+    repository = session.repository
     shown = {(line.path, line.number) for line in pack.lines if line.side == "RIGHT"}
     for ref in session.refs.values():
         shown.update((ref.path, ref.start_line + i) for i in range(ref.text.count("\n") + 1))
@@ -990,18 +1022,26 @@ def _mentions(session, pack, issues):
     lines = []
     for path in paths:
         try:
-            lines += [(path, number, text) for number, text in enumerate(session.repository.lines(path), 1)]
+            lines += [(path, number, text) for number, text in enumerate(repository.lines(path), 1)]
         except ToolError:
             pass
-    lines += [(path, line.number, line.text) for path, patch in session.repository.patches.items() if path not in paths
+    lines += [(path, line.number, line.text) for path, patch in repository.patches.items() if path not in paths
               for line in patch.lines if line.side == "RIGHT"]
+    names = list(dict.fromkeys(name for issue in issues for name in _names(issue)))
+    elsewhere = _elsewhere(repository, names, paths, shown | {line[:2] for line in lines}
+                           ) if repository.config.verify_files == "repository" else {}
     lines = [line for line in lines if line[:2] not in shown]
     found, room = {}, _MENTION_CHARS
-    for name in dict.fromkeys(name for issue in issues for name in _names(issue)):
+    for name in names:
         word = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
-        rows = (f"{path}:{number}|{text.strip()[:200]}" for path, number, text in lines
-                if name in text and word.search(text))
-        for row in islice(rows, _MENTIONS_PER_NAME):
+        rows = list(islice((line for line in lines if name in line[2] and word.search(line[2])), _MENTIONS_PER_NAME))
+        for path, number in elsewhere.get(name, ()):
+            try:
+                rows.append((path, number, repository.lines(path)[number - 1]))
+            except (ToolError, IndexError):
+                pass
+        for path, number, text in rows:
+            row = f"{path}:{number}|{text.strip()[:200]}"
             room -= len(row)
             if room < 0:
                 return found
@@ -1027,7 +1067,7 @@ def _verify_batch(model, pack, issues, config, provider, deadline=None, explorer
     if explorer:
         prompt += ("candidate_files shows the candidates' files after the change, whole or around each candidate. Check the "
                    "facts a finding states against them first; reject a finding that this code contradicts.\n" +
-                   _CANDIDATE_GUIDE)
+                   _candidate_guide(config))
     fields, example = {"id": _STRING}, {"id": "exact candidate id"}
     if config.anchored_evidence:
         fields["id"] = {"type": "string", "enum": list(candidates)}
@@ -1055,7 +1095,7 @@ def _verify_batch(model, pack, issues, config, provider, deadline=None, explorer
 def _fact_check_batch(model, pack, issues, config, provider, deadline=None, explorer=None):
     """review.verify_policy "refute"."""
     candidates = {x["id"]: x for x in issues}
-    prompt = _describe_rows(factcheck.SYSTEM, config) + (_CANDIDATE_GUIDE if explorer else "")
+    prompt = _describe_rows(factcheck.SYSTEM, config) + (_candidate_guide(config) if explorer else "")
     if config.github_suggestions:
         prompt += ("Set approve_replacement to true only for a confirmed finding whose exact replacement line safely "
                    "fixes it without other edits or side effects.\n")
@@ -1328,6 +1368,8 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
         if fallbacks := metrics.get("exploration", {}).get("fallbacks"):
             warnings.append(f"{label}: {fallbacks} of {metrics['requests']} batches were reviewed without looking around "
                             f"the repository ({'; '.join(metrics['exploration']['fallback_reasons'])})")
+    if checker and checker.repository.unsearched:
+        warnings.append("The repository could not be searched, so the verifier saw only the files of the change")
     if kept is not None and models:
         sent = {item["batch"] for item in context_trace}
         clean = kept | _clean_paths(files, [batch for number, batch in enumerate(batches, 1) if number not in sent],

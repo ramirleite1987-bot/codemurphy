@@ -221,7 +221,7 @@ class PullFilesTests(TestCase):
 
 
 class CommandTests(TestCase):
-    def github(self, *, findings, context=None, objects=True, fetch=GitError("offline")):
+    def github(self, *, findings, context=None, objects=True, fetch=GitError("offline"), verify_files=True):
         entry = {"filename": "x.py", "additions": 1, "deletions": 0, "patch": "@@ -1 +1,2 @@\n guard()\n+test = True"}
         head = git_objects({"x.py": "guard()\ntest = True\n"}) if objects else {f"/repos/{REPO}/git/commits/{HEAD}": {}}
         api = FakeGitHub({PREFIX: pull(), PREFIX + "/files?per_page=100&page=1": [entry], **head})
@@ -231,7 +231,7 @@ class CommandTests(TestCase):
             self.sent.append((model.id, json.loads(data) if isinstance(data, str) else data, extra))
             return answer(findings=findings) if model.id == "main" else answer(confirmed=[])
         raw = {"models": [{"id": "main", "model": "a", "api_key_env": None}, {"id": "check", "model": "b", "api_key_env": None}],
-               "review": {"verify_with": "check", "verify_files": True}, "context": context or {}}
+               "review": {"verify_with": "check", "verify_files": verify_files}, "context": context or {}}
         with TemporaryDirectory() as folder, patch("codemurphy.cli.GitHub", return_value=api), \
                 patch("codemurphy.cli.github_repository", side_effect=fetch) as download, \
                 patch("codemurphy.cli.run_review", side_effect=lambda *a, **k: run_review(*a, provider=provider, **k)):
@@ -239,7 +239,7 @@ class CommandTests(TestCase):
             path.write_text(json.dumps(raw))
             with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                 main(["github", "--repo", REPO, "--pr", "5", "--config", str(path), "--format", "json", "--output", str(output)])
-            self.downloads = download.call_count
+            self.downloads, self.fetched = download.call_count, download.call_args
             return [path for path, _ in api.calls if "/git/" in path], json.loads(output.read_text())
 
     def test_the_api_gives_the_file_of_a_finding_and_nothing_else(self):

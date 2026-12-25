@@ -5,12 +5,14 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import re
+from threading import Lock
 
 from . import reuse
 from .config import SHA, repo_name, safe_path, sensitive_path
 from .context import MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, project_excerpts, python_refs, reference
 from .diff import parse_patch
 from .explore import MAX_FILE_BYTES, Repository, ToolError
+from .gitlocal import GitError
 from .http import RequestError, json_request
 from .render import UNCONFIRMED, comment, markdown, notice, notice_done, safe_replacement, verdict_summary
 from .review import publication_findings, unresolved_serious
@@ -152,15 +154,35 @@ class Pull:
 
 class PullFiles(Repository):
     """The files of a PR after the change, read one at a time through the API: enough to check findings, without
-    fetching the repository."""
+    fetching the repository.
+
+    `fetch` gives the repository to look for names in. It is called once, when the first finding needs it.
+    """
     searchable = False
 
-    def __init__(self, api, pull, config):
+    def __init__(self, api, pull, config, fetch=None):
         super().__init__(None, pull.head, pull.files, config, name=pull.repo)
         self.api = api
         self.failed = {}
+        self._fetch, self._fetched, self._fetching = fetch, None, Lock()
+
+    def uses(self, names):
+        with self._fetching:
+            fetch, self._fetch = self._fetch, None
+            if fetch:
+                try:
+                    self._fetched = fetch()
+                except (GitError, OSError):
+                    self.unsearched = True
+        if self._fetched is None:
+            return []
+        found = self._fetched.uses(names)
+        self.unsearched |= self._fetched.unsearched
+        return found
 
     def _blob(self, path):
+        if self._fetched is not None and path not in self._fetched.absent:
+            return self._fetched._blob(path)
         if path not in self.failed:
             try:
                 return self.api.blob(self.name, self.commit, path, limit=MAX_FILE_BYTES)

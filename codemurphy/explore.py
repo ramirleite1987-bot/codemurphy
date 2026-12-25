@@ -28,6 +28,9 @@ MAX_CALLS_PER_TURN = 16
 MAX_IDLE_TURNS = 3
 _SEARCH_SECONDS = 10
 _FETCH_SECONDS = 90
+# To look for a name (review.verify_files "repository"), a file over this size is data or generated code: not downloaded.
+SEARCHED_FILE_BYTES = 200_000
+_SEARCH_FETCH_SECONDS = 30
 SUBMIT = "submit_review"
 
 
@@ -101,10 +104,14 @@ class Repository:
     # Whether every tool works on it, or only reading a file whose path is known.
     searchable = True
 
-    def __init__(self, root, commit, files, config, name="project"):
+    def __init__(self, root, commit, files, config, name="project", *, absent=()):
         if commit is not None and not SHA.fullmatch(commit):
             raise GitError("Exploration requires a commit SHA")
         self.root, self.commit, self.config, self.name = root, commit, config, name
+        # Files of the commit that the fetch left out because of their size.
+        self.absent = absent
+        # Whether a search for names failed, so the report can say what the verifier did not get.
+        self.unsearched = False
         self.patches = {patch.path: patch for patch in files if self.allowed(patch.path)
                         and not (patch.previous_path and not self.allowed(patch.previous_path))}
         self._lines = lru_cache(maxsize=128)(self._read_lines)
@@ -122,6 +129,8 @@ class Repository:
         return tuple(sorted({path for path in paths if path and self.allowed(path)}))
 
     def _blob(self, path):
+        if path in self.absent:
+            raise ToolError(f"{path} is too large and was not downloaded.")
         # Pin stage 0 when reading the index so a path like "0:.env" is never parsed as ":0:.env".
         spec = f"{self.commit}:{path}" if self.commit else f":0:{path}"
         try:
@@ -146,6 +155,27 @@ class Repository:
         if not self.allowed(path):
             raise ToolError("That path is outside the repository or excluded from this review.")
         return self._lines(path)
+
+    def grep(self, *options, paths=()):
+        """The lines `git grep` finds with these options, as (path, number, raw text), in the files a reviewer may read."""
+        command = ["grep", "-I", "-n", "-z", "--full-name", "--no-color", "--no-recurse-submodules", *options,
+                   self.commit or "--cached", "--", *paths, *(f":(top,exclude,literal){path}" for path in self.absent)]
+        output = git(self.root, *command, limit=8_000_000, timeout=_SEARCH_SECONDS, codes=(0, 1))
+        prefix = f"{self.commit}:" if self.commit else ""
+        for row in output.split(b"\n"):
+            path, _, rest = row.partition(b"\0")
+            number, _, text = rest.partition(b"\0")
+            path = os.fsdecode(path).removeprefix(prefix)
+            if number.isdigit() and self.allowed(path):
+                yield path, int(number), text.decode("utf-8", "replace")
+
+    def uses(self, names):
+        """Lines anywhere in the repository that have these identifiers, as (path, number, text), or none if it fails."""
+        try:
+            return list(self.grep("-w", "-F", *(part for name in names for part in ("-e", name)))) if names else []
+        except (GitError, OSError):
+            self.unsearched = True
+            return []
 
     def changed_files(self, paths):
         """The rest of the change, so the reviewer knows what else it can ask about."""
@@ -254,26 +284,17 @@ class Session:
         regexp = args.get("use_perl_regexp") is True
         self._note("code_search", text)
         repository = self.repository
-        command = ["grep", "-I", "-n", "-z", "--full-name", "--no-color", "--no-recurse-submodules",
-                   f"--max-count={MAX_MATCHES + 1}", "-P" if regexp else "-F",
-                   *(() if args.get("case_sensitive") is True else ("-i",)), "-e", text,
-                   *((repository.commit,) if repository.commit else ("--cached",)), "--", *patterns]
+        hits, total = {}, 0
         try:
-            output = git(repository.root, *command, limit=8_000_000, timeout=_SEARCH_SECONDS, codes=(0, 1))
+            for path, number, _ in repository.grep(
+                    f"--max-count={MAX_MATCHES + 1}", "-P" if regexp else "-F",
+                    *(() if args.get("case_sensitive") is True else ("-i",)), "-e", text, paths=patterns):
+                total += 1
+                if total <= MAX_MATCHES:
+                    hits.setdefault(path, []).append(number)
         except GitError:
             raise ToolError("The search failed. Check the regular expression and the pathspecs, "
                             "or narrow file_patterns.") from None
-        hits, total = {}, 0
-        prefix = f"{repository.commit}:" if repository.commit else ""
-        for row in output.split(b"\n"):
-            path, _, rest = row.partition(b"\0")
-            number = rest.partition(b"\0")[0]
-            path = os.fsdecode(path).removeprefix(prefix)
-            if not number.isdigit() or not repository.allowed(path):
-                continue
-            total += 1
-            if total <= MAX_MATCHES:
-                hits.setdefault(path, []).append(int(number))
         if not hits:
             mode = "regular expression" if regexp else "literal text; set use_perl_regexp for a regular expression"
             return f"No matches found (searched as {mode})."
@@ -390,14 +411,28 @@ def _fetch_env(token):
     return env
 
 
+def _absent(root, commit):
+    """The files whose content a partial fetch did not bring: Git stops a search that meets one of them."""
+    objects = git(root, "rev-list", "--objects", "--missing=print", commit).split(b"\n")
+    missing = {row[1:] for row in objects if row.startswith(b"?")}
+    rows = git(root, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0") if missing else ()
+    return frozenset(os.fsdecode(path) for info, _, path in (row.partition(b"\t") for row in rows)
+                     if info.split(b" ")[-1] in missing)
+
+
 @contextmanager
-def github_repository(repo, commit, files, config, token, *, url=None):
-    """Fetch the objects of one commit into a temporary bare repository, without history or a checkout."""
+def github_repository(repo, commit, files, config, token, *, url=None, to_search=False):
+    """Fetch the objects of one commit into a temporary bare repository, without history or a checkout.
+
+    `to_search` is for looking up names in the source code: it leaves large files out and does not wait as long.
+    """
     if not repo_name(repo) or not SHA.fullmatch(commit):
         raise GitError("Exploration requires owner/name and a commit SHA")
     with TemporaryDirectory(prefix="codemurphy-", ignore_cleanup_errors=True) as folder:
         root = Path(folder)
         git(root, "init", "--quiet", "--bare", "--template=")
         git(root, "fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
-            url or f"https://github.com/{repo}.git", commit, timeout=_FETCH_SECONDS, env=_fetch_env(token))
-        yield Repository(root, commit, files, config, name=repo)
+            *([f"--filter=blob:limit={SEARCHED_FILE_BYTES}"] if to_search else ()),
+            url or f"https://github.com/{repo}.git", commit, env=_fetch_env(token),
+            timeout=_SEARCH_FETCH_SECONDS if to_search else _FETCH_SECONDS)
+        yield Repository(root, commit, files, config, name=repo, absent=_absent(root, commit) if to_search else ())

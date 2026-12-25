@@ -277,7 +277,7 @@ class Config:
     # GitHub only: show the reviewer what maintainers replied to its earlier findings (None: off).
     learn: Learn | None = None
     # The verifier reads the files of the findings it checks, without letting the whole review look around.
-    verify_files: bool = False
+    verify_files: bool | str = False
     # Kinds of files (SKIP_FILES) the models do not review; the credential check still reads them.
     skip_files: tuple[str, ...] = ()
     # Name each file of a batch once, instead of in every line of its diff.
@@ -523,12 +523,15 @@ def load_config(raw=None):
     verify_policy = review.get("verify_policy", "confirm")
     if verify_policy not in VERIFY_POLICIES or "verify_policy" in review and verifier is None:
         raise ConfigError("review.verify_policy must be confirm or refute and requires review.verify_with")
-    flags = {key: review.get(key, False) for key in ("repair_findings", "group_files", "checklists", "verify_files",
+    flags = {key: review.get(key, False) for key in ("repair_findings", "group_files", "checklists",
                                                      "compact_diff", "split_batches", "reuse_unchanged")}
     for key, value in flags.items():
         if type(value) is not bool:
             raise ConfigError(f"review.{key} must be a boolean")
-    if flags["verify_files"] and verifier is None:
+    verify_files = review.get("verify_files", False)
+    if type(verify_files) is not bool and verify_files != "repository":
+        raise ConfigError('review.verify_files must be true, false, or "repository"')
+    if verify_files and verifier is None:
         raise ConfigError("review.verify_files requires review.verify_with")
     skip_files = tuple(array(review.get("skip_files", []), "review.skip_files", len(SKIP_FILES)))
     if any(kind not in tuple(SKIP_FILES) for kind in skip_files) or len(set(skip_files)) != len(skip_files):
@@ -593,7 +596,7 @@ def load_config(raw=None):
                   max_changed_lines=bounded("max_changed_lines", 0, 0, 1_000_000), skip_bots=skip_bots,
                   skip_label=skip_label, max_reviews_per_hour=bounded("max_reviews_per_hour", 0, 0, 100),
                   files=files, linked=linked, excerpts=excerpts, python_files=python_files,
-                  explore=_explore(context.get("explore", False)), verify_policy=verify_policy, **flags,
+                  explore=_explore(context.get("explore", False)), verify_policy=verify_policy, verify_files=verify_files, **flags,
                   large_changes=_large_changes(review.get("large_changes", False), verifier),
                   workflow_review=workflow_review, workflow_runner=workflow_runner,
                   workflow_publish=workflow_publish, workflow_review_mode=workflow_review_mode, approval=approval,
