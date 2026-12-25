@@ -1,0 +1,65 @@
+{
+ "configured": true,
+ "days": 30,
+ "repo": null,
+ "summary": {
+  "columns": [
+   "runs",
+   "p50_seconds",
+   "p90_seconds",
+   "p95_seconds",
+   "usd",
+   "tokens",
+   "findings",
+   "incomplete_pct",
+   "prepared_pct",
+   "checked",
+   "confirmed"
+  ],
+  "rows": [
+   [
+    17,
+    101.5,
+    131.0,
+    136.0,
+    0.23,
+    2052000,
+    29,
+    0,
+    99.2,
+    34,
+    29
+   ]
+  ]
+ },
+ "models": {
+  "columns": [
+   "model",
+   "role",
+   "runs",
+   "failure_pct",
+   "p50_seconds",
+   "p90_seconds",
+   "p95_seconds",
+   "input_tokens",
+   "output_tokens",
+   "usd",
+   "findings"
+  ],
+  "rows": [
+   [
+    "deepseek-v4.1-flash",
+    "primary",
+    17,
+    0.8,
+    96.2,
+    128.4,
+    133.0,
+    1840000,
+    212000,
+    0.23,
+    29
+   ]
+  ]
+ }
+}

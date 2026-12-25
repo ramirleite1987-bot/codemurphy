@@ -1,0 +1,63 @@
+{
+ "repo": "acme/payments",
+ "pr": 119,
+ "run": 998,
+ "origin": "report",
+ "judge": "claude-opus-5-6",
+ "score": 82,
+ "items": [
+  {
+   "id": "F1",
+   "path": "src/statement/pagination.ts",
+   "line": 42,
+   "severity": "high",
+   "title": "A última página vem vazia",
+   "text": "Quando o total é múltiplo de 50, o cálculo cria uma página a mais e o cliente recebe uma lista vazia. Use Math.ceil(total / size) e trate o total zero.",
+   "code": "const pages = Math.floor(total / size) + 1;",
+   "verdict": "correct",
+   "usefulness": 5,
+   "severity_fit": "ok",
+   "reason": "O cálculo soma uma página mesmo sem resto."
+  },
+  {
+   "id": "F2",
+   "path": "src/statement/repository.ts",
+   "line": 88,
+   "severity": "medium",
+   "title": "Uma consulta por transação dentro do laço",
+   "text": "Um extrato com 50 transações faz 51 consultas. Busque os recebedores de uma vez, por lista de ids.",
+   "code": "await payees.find(tx.payeeId)",
+   "verdict": "correct",
+   "usefulness": 4,
+   "severity_fit": "ok",
+   "reason": "O laço consulta um recebedor por vez."
+  },
+  {
+   "id": "F3",
+   "path": "src/statement/route.ts",
+   "line": 19,
+   "severity": "low",
+   "title": "Cursor inválido devolve erro 500",
+   "text": "O cursor da URL é decodificado sem validação. Responda 400 quando ele não puder ser lido.",
+   "code": "decodeCursor(req.query.cursor)",
+   "verdict": "partial",
+   "usefulness": 3,
+   "severity_fit": "too_low",
+   "reason": "O erro acontece, mas o framework já devolve 400 em um dos casos."
+  }
+ ],
+ "total": 3,
+ "missed": [
+  {
+   "path": "src/statement/route.ts",
+   "line": 31,
+   "title": "Falta conferir o dono do extrato",
+   "reason": "A rota lê o extrato só pelo id recebido na URL."
+  }
+ ],
+ "summary": "Revisão boa: os dois achados mais graves estão certos e bem localizados.",
+ "omitted_files": 0,
+ "seconds": 41.3,
+ "input_tokens": 5200,
+ "output_tokens": 640
+}
