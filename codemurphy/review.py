@@ -133,6 +133,9 @@ _SKIPPED_TESTS_POLICY = ("The change also edits test files that are not in the d
 _ALSO_CHANGED_POLICY = ("also_changed lists files that this change edits too and that are not in the diff below; context, "
                         "if it quotes them, has their earlier version. Do not report, or confirm, that one of them is "
                         "missing, outdated or in conflict with the diff, unless you are shown its new text.")
+_PARTIAL_FILES_POLICY = ("partial_files lists files of the diff that this change also edits in places you are not shown. Those may "
+                         "add, move or remove code, so a claim that something in these files is missing, duplicated, unused or "
+                         "still there needs proof in the lines you are shown.")
 _POLICY = "\nTrusted project policy:\n"
 # A line break or a tab inside a JSON string.
 _ESCAPED_SPACE = re.compile(r"\\[nrt]")
@@ -227,7 +230,8 @@ def config_fingerprint(config):
     return _hash(data)
 
 
-def _system(config, rules, refs, paths=(), *, planned=False, answers=(), skipped_tests=False, also_changed=False):
+def _system(config, rules, refs, paths=(), *, planned=False, answers=(), skipped_tests=False, partial_files=False,
+            also_changed=False):
     rubric = {c: RUBRIC[c] for c in config.categories
               if not (skipped_tests and c == "tests" and not any(map(is_test, paths)))}
     policy = {"language": config.language, "rubric": rubric,
@@ -248,6 +252,8 @@ def _system(config, rules, refs, paths=(), *, planned=False, answers=(), skipped
         policy["earlier_answers"] = lessons.POLICY
     if skipped_tests:
         policy["skipped_tests"] = _SKIPPED_TESTS_POLICY
+    if partial_files:
+        policy["partial_files"] = _PARTIAL_FILES_POLICY
     if also_changed:
         policy["also_changed"] = _ALSO_CHANGED_POLICY
     system, example = (_ANCHORED_SYSTEM, _ANCHORED_EXAMPLE) if config.anchored_evidence else (_SYSTEM, _EXAMPLE)
@@ -836,10 +842,10 @@ def _guesses_test(issue, tests):
 
 
 def _pack(batch, config, references, *, pr_text=None, repository=None, plan=None, answered=(), skipped_tests=False,
-          changed=(), unseen_tests=()):
+          changed=(), sizes=None, unseen_tests=()):
     """What the models receive for a batch and its entry in the report, or None if no line can hold a finding.
 
-    `changed` holds the paths of the whole change.
+    `changed` holds the paths of the whole change, and `sizes` how many lines it changes in each file.
     """
     anchors = {(x.path, x.side, x.number): x for x in batch if x.changed and x.text.strip()}
     if config.anchored_evidence and not anchors:
@@ -854,17 +860,21 @@ def _pack(batch, config, references, *, pr_text=None, repository=None, plan=None
         data["pr"] = redact(pr_text)[:3000]
     if repository:
         data["changed_files"] = repository.changed_files(paths)
+    # A model with tools can read the rest of the change by itself.
+    readable = repository.patches if repository else ()
+    here = Counter(line.path for line in batch if line.changed)
+    if cut := [path for path in paths if path not in readable and here[path] < (sizes or {}).get(path, 0)]:
+        data["partial_files"] = cut
     if plan:
         data["plan"] = planning.for_paths(plan, paths)
     answers = lessons.select(answered, batch, config.learn.max_items) if config.learn else []
     if answers:
         data["earlier_answers"] = [x.payload() for x in answers]
     prompt = partial(_system, config, rules, relevant, paths, planned=plan is not None, answers=answers,
-                     skipped_tests=skipped_tests)
+                     skipped_tests=skipped_tests, partial_files=bool(cut))
     system, body = prompt(), json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     # A model judges the files it knows by name, for example from a comment in the diff. Say which of them the change edits
     # too, and nothing about the others: no name leaves the repository because of this list.
-    readable = repository.patches if repository else ()
     unseen = [path for path in changed if path not in paths and path not in readable]
     if named := _named(unseen, _ESCAPED_SPACE.sub(" ", system + body)):
         system = prompt(also_changed=True)
@@ -878,6 +888,7 @@ def _pack(batch, config, references, *, pr_text=None, repository=None, plan=None
         "rules": [{"index": index, "patterns": [redact(pattern) for pattern in patterns],
                    "matched_paths": matching} for index, patterns, _, matching in rules],
         **({"earlier_answers": [x.url for x in answers]} if answers else {}),
+        **({"partial_files": cut} if cut else {}),
         **({"also_changed": named} if named else {}),
         "reviewers": {},
     }
@@ -905,8 +916,10 @@ def _review_batch(model, pack, config, provider, deadline=None, *, formal=False,
     return row._replace(issues=issues, filtered=row.filtered + len(row.issues) - len(issues))
 
 
-# What a verification request adds to its batch, in characters: the candidates' files, and lines that mention their names.
+# What a verification request adds to its batch, in characters: the candidates' files, what the change removes elsewhere,
+# and lines that mention the candidates' names.
 _CANDIDATE_CHARS = 60_000
+_REMOVED_CHARS = 6_000
 _MENTION_CHARS = 6_000
 _MENTIONS_PER_NAME = 5
 # Lines shown on each side of a candidate in a file too large to show whole, the widest that fits.
@@ -918,7 +931,8 @@ _IMPORT = re.compile(r"\s*(?:(?:import|from|use|using|include|#\s*include|requir
 
 
 def _candidate_guide(config):
-    guide = "mentions, when present, lists other lines of the {} that use the names in the candidates, as path:line|text.\n"
+    guide = ("removed, when present, lists lines that the rest of this change removes, by path, as line|text: that code is gone.\n"
+             "mentions, when present, lists other lines of the {} that use the names in the candidates, as path:line|text.\n")
     if config.verify_files != "repository":
         return guide.format("changed files")
     return guide.format("repository") + (f"It has at most {_MENTIONS_PER_NAME + _USES_PER_NAME} lines for a name. An empty list "
@@ -978,6 +992,31 @@ def _candidate_files(session, issues):
     for head in heads:
         read(*head)
     return results
+
+
+def _removed(session, pack, issues):
+    """The lines that the change removes outside the batch, by path: those of the candidates' files and, in the others, those
+    with the candidates' names. A line that the file has again in another place is not gone.
+
+    A reviewer that saw only part of a file often takes the code that another part removes for code still there. When they do
+    not all fit, those that share a word with the findings come first.
+    """
+    shown = {(line.path, line.number) for line in pack.lines if line.side == "LEFT"}
+    paths, names = {issue["path"] for issue in issues}, {name for issue in issues for name in _names(issue)}
+    said = {word for issue in issues for word in re.findall(r"[\w$]{4,}", f"{issue['title']} {issue['detail']}")}
+    lines = []
+    for path, patch in session.repository.patches.items():
+        for line in factcheck.gone(patch.lines):
+            words = set(re.findall(r"[\w$]+", line.text))
+            if (path, line.number) not in shown and distinct(line.text) and (path in paths or words & names):
+                lines.append(((not words & said, path not in paths), path, line.number, line.text.rstrip()[:200]))
+    found, room = [], _REMOVED_CHARS
+    for _, path, number, text in sorted(lines, key=lambda line: line[0]):
+        room -= len(text)
+        if room < 0:
+            break
+        found.append((path, number, f"{number}|{text}"))
+    return {path: [row for *_, row in rows] for path, rows in groupby(sorted(found), key=lambda line: line[0])}
 
 
 def _names(issue):
@@ -1063,6 +1102,8 @@ def _candidate_payload(pack, issues):
         content = {"input": json.loads(pack.data), "candidates": issues}
         if session:
             content["candidate_files"] = _candidate_files(session, issues)
+            if removed := _removed(session, pack, issues):
+                content["removed"] = removed
             if mentions := _mentions(session, pack, issues):
                 content["mentions"] = mentions
         return json.dumps(content, ensure_ascii=False, separators=(",", ":"))
@@ -1281,7 +1322,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
         unseen_tests = _unseen_tests(changed, seen)
         build = partial(_pack, config=config, repository=repository, plan=review_plan, pr_text=pr_text, answered=answered,
                         skipped_tests="tests" in coverage.get("skipped_files", ()) or bool(unseen_tests),
-                        changed=changed, unseen_tests=unseen_tests,
+                        changed=changed, sizes={file.path: file.expected for file in files}, unseen_tests=unseen_tests,
                         references=ReferenceIndex(refs, config.max_context_chars, numbered=config.anchored_evidence))
         for number, batch in enumerate(batches, 1):
             if built := build(batch):

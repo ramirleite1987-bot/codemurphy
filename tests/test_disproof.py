@@ -48,6 +48,12 @@ class EvidenceTests(TestCase):
         self.assertEqual(self.found(1, removed, side="LEFT"), ("src/cart.ts", "LEFT", 1))
         self.assertIsNone(self.found(1, GUARD, side="LEFT"))
 
+    def test_a_removed_line_that_comes_back_in_another_place_is_not_gone(self):
+        moved = parse_patch("a.py", "@@ -1,3 +1,3 @@\n-check(user)\n-log(user)\n run(user)\n+if user:\n+    check(user)")
+        found = {line: find_evidence({"path": "a.py", "side": "LEFT", "line": line, "quote": quote}, code_sources(moved.lines, ()))
+                 for line, quote in ((1, "check(user)"), (2, "log(user)"))}
+        self.assertEqual((found[1], found[2]["line"]), (None, 2))
+
     def test_a_comment_only_says_what_someone_believes(self):
         self.assertIsNone(self.found(2, "// the caller checks the cart"))
 

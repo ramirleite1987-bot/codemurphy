@@ -84,6 +84,13 @@ def find_evidence(evidence, sources):
     return {"path": path, "line": number, "quote": redact(text.strip())[:400], **({"side": side} if side == "LEFT" else {})}
 
 
+def gone(lines):
+    """The removed lines of a change that it does not add again, for example with another indentation or in another place."""
+    lines = list(lines)
+    again = {(line.path, line.text.strip()) for line in lines if line.kind == "+"}
+    return [line for line in lines if line.kind == "-" and (line.path, line.text.strip()) not in again]
+
+
 def code_sources(lines, refs, repository=None, changed=()):
     """The lines the verifier may quote: the batch, the context, what was read and the file itself.
 
@@ -93,11 +100,11 @@ def code_sources(lines, refs, repository=None, changed=()):
 
     def sources(path, side):
         patch = repository.patches.get(path) if repository else None
-        for line in [*(line for line in lines if line.path == path), *(patch.lines if patch else ())]:
-            if (line.kind == "-") == (side == "LEFT"):
-                yield line.number, line.text
+        here = [*(line for line in lines if line.path == path), *(patch.lines if patch else ())]
         if side == "LEFT":
+            yield from ((line.number, line.text) for line in gone(here))
             return
+        yield from ((line.number, line.text) for line in here if line.kind != "-")
         for ref in refs:
             if ref.path == path and path not in changed:
                 yield from enumerate(ref.text.split("\n"), ref.start_line)

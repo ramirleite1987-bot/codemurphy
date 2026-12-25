@@ -4,7 +4,7 @@ import json
 from unittest import TestCase
 
 from codemurphy.context import Reference
-from codemurphy.diff import Patch
+from codemurphy.diff import Patch, parse_patch
 from codemurphy.explore import SUBMIT, Repository
 from codemurphy.providers import Reply
 from codemurphy.render import markdown
@@ -176,9 +176,46 @@ class AlsoChangedTests(Reviews):
         self.assertEqual(shown, [({"a.ts"}, ["b.ts"]), ({"b.ts"}, ["a.ts"])])
 
 
+class PartialFilesTests(Reviews):
+    """Most requests hold only a part of a file, and nothing in the diff itself says so."""
+    split = added("long.ts", *(f"const value{n} = {'x' * 80};" for n in range(4)))
+    small = added("small.ts", "run();")
+
+    def partial(self):
+        return [(sorted({row[0] for row in data["diff"]}), data.get("partial_files"), "partial_files" in policy)
+                for _, policy, data in self.sent]
+
+    def test_each_request_names_the_files_that_go_on_in_another_one(self):
+        report = self.review([self.split, self.small], chunk_chars=300)
+        self.assertEqual(self.partial(), [(["long.ts"], ["long.ts"], True), (["long.ts", "small.ts"], ["long.ts"], True)])
+        self.assertEqual([x.get("partial_files") for x in report["context_trace"]], [["long.ts"]] * 2)
+        self.review([self.split, self.small], chunk_chars=2000)
+        self.assertEqual(self.partial(), [(["long.ts", "small.ts"], None, False)])
+
+    def test_the_second_reviewer_and_the_parts_of_a_divided_request_know_too(self):
+        self.review([self.split], [finding("long.ts", 4, self.split.lines[3].text)], chunk_chars=300)
+        self.assertEqual([(model, data["partial_files"]) for model, _, data in self.sent],
+                         [("main", ["long.ts"]), ("main", ["long.ts"]), ("check", ["long.ts"])])
+        self.assertIn("needs proof in the lines you are shown", self.sent[-1][1]["partial_files"])
+
+    def test_what_github_or_the_limits_leave_out_counts(self):
+        cut_by_github = Patch("small.ts", self.small.lines, 900, True, False)
+        for file, options in ((cut_by_github, {}), (self.split, {"chunk_chars": 300, "max_diff_chars": 300})):
+            with self.subTest(file=file.path):
+                self.review([file], **options)
+                self.assertEqual([listed for _, listed, _ in self.partial()], [[file.path]])
+
+
 class ExploreTests(Project):
     """With context.explore the models can read the rest of the change, except what the project excludes."""
     review, also = Reviews.review, Reviews.also
+
+    def test_a_file_they_can_read_is_not_called_partial(self):
+        self.write({"long.ts": "".join(f"{line.text}\n" for line in PartialFilesTests.split.lines)})
+        head, files = self.commit(), [PartialFilesTests.split]
+        options = {"chunk_chars": 300, "context": {"explore": True}}
+        self.review(files, repository=Repository(self.root, head, files, config(**options)), **options)
+        self.assertEqual([data.get("partial_files") for _, _, data in self.sent], [None, None])
 
     def test_files_they_can_read_are_not_called_unseen(self):
         self.write({"app.yml": f"{NOTE}\n{LIMIT}\n", TEST: "expect(limit).toBe(50);\n"})

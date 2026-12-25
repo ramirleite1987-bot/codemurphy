@@ -17,7 +17,7 @@ from codemurphy.explore import Repository, Session, ToolError
 from codemurphy.github import PullFiles
 from codemurphy.gitlocal import GitError
 from codemurphy.providers import ModelError, Reply
-from codemurphy.review import _candidate_files, _mentions, _Pack, run_review
+from codemurphy.review import _candidate_files, _mentions, _Pack, _removed, run_review
 
 from test_explore import Project
 from test_github import HEAD, PREFIX, REPO, FakeGitHub, pull
@@ -189,6 +189,57 @@ class MentionTests(TestCase):
         lines = [f"const {name} = useThing();" for name in ("alpha", "breaks") for _ in range(9)]
         found = self.mentions({"a.ts": lines}, finding("a.ts", 1, title="It breaks", detail="The hook useThing breaks alpha."))
         self.assertEqual({name: len(rows) for name, rows in found.items()}, {"useThing": 5})
+
+
+class RemovedTests(TestCase):
+    """What the rest of the change removes, which the files after it can only show by its absence."""
+    deploy = parse_patch("deploy.yml", "@@ -1,6 +1,3 @@\n name: deploy\n-strategy:\n-  matrix: [web, api]\n-}\n-timeout: 5\n env: prod\n"
+                         "+    timeout: 5\n@@ -90,2 +87,2 @@\n steps:\n-- run: deploy.sh\n+- run: deploy-all.sh")
+
+    def removed(self, issue, *patches, batch=()):
+        return _removed(session({}, *patches), _Pack(tuple(batch), "", "", {}, {}, {}), [issue])
+
+    def test_the_rest_of_the_file_is_listed_without_what_the_batch_shows_or_only_moves(self):
+        issue = finding("deploy.yml", 88, "- run: deploy-all.sh", title="The job still runs once per service")
+        batch = [line for line in self.deploy.lines if line.number > 80]
+        self.assertEqual(self.removed(issue, self.deploy, batch=batch), {"deploy.yml": ["2|strategy:", "3|  matrix: [web, api]"]})
+        self.assertEqual(self.removed(issue, self.deploy, batch=self.deploy.lines), {})
+
+    def test_other_files_only_count_where_they_used_a_name_of_the_finding(self):
+        caller = parse_patch("caller.ts", "@@ -1,3 +1,1 @@\n-import { saveDraft } from './draft';\n-const other = 1;\n run();")
+        issue = finding("draft.ts", 1, title="A caller still needs saveDraft", detail="caller.ts imports it.")
+        self.assertEqual(self.removed(issue, caller, self.deploy), {"caller.ts": ["1|import { saveDraft } from './draft';"]})
+
+    def test_lines_that_share_a_word_with_the_finding_come_first_and_the_order_is_that_of_the_file(self):
+        old = parse_patch("a.ts", "@@ -1,90 +0,0 @@\n" + "\n".join(
+            f"-const {'retries' if n in (70, 80) else 'value'}{n} = {'x' * 180};" for n in range(1, 91)))
+        [rows] = self.removed(finding("b.ts", 1, title="`retries70` and `retries80` are read"), old).values()
+        self.assertEqual([row.split("|")[0] for row in rows], ["70", "80"])
+        [rows] = self.removed(finding("a.ts", 95, title="`retries70` and `retries80` are read"), old).values()
+        self.assertEqual([int(row.split("|")[0]) for row in rows], [*range(1, len(rows) - 1), 70, 80])
+        self.assertLess(sum(map(len, rows)), 6_200)
+
+    def test_a_removed_line_settles_that_the_old_code_is_still_there(self):
+        sent = []
+
+        def provider(model, system, data, timeout, **_):
+            data = json.loads(data)
+            if model.id == "main":
+                last = any("deploy-all" in row[-1] for row in data["diff"])
+                return answer(findings=[finding("deploy.yml", 88, "- run: deploy-all.sh")] if last else [])
+            sent.append((system, data))
+            return answer(confirmed=[], refuted=[{"id": data["candidates"][0]["id"], "reason": "The matrix is gone.", "evidence": {
+                "path": "deploy.yml", "side": "LEFT", "line": 3, "quote": "matrix: [web, api]"}}])
+        after = ["name: deploy", "env: prod", "    timeout: 5", *[""] * 83, "steps:", "- run: deploy-all.sh"]
+        cfg = config(verify_files=True, chunk_chars=256)
+        report = run_review(cfg, [self.deploy], provider=provider, formal=True,
+                            repository=session({"deploy.yml": after}, self.deploy).repository)
+        [(system, data)] = sent
+        self.assertNotIn("matrix", json.dumps(data["input"]))
+        self.assertIn("3|  matrix: [web, api]", data["removed"]["deploy.yml"])
+        self.assertIn("removed, when present, lists lines that the rest of this change removes", system)
+        self.assertEqual((report["verification"]["refuted"][0]["evidence"]["side"], report["verification"]["unresolved_ids"]),
+                         ("LEFT", []))
 
 
 class PullFilesTests(TestCase):
