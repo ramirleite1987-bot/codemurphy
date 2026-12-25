@@ -3,15 +3,30 @@ import SwiftUI
 
 /// The one filled button of a screen.
 struct MainButtonStyle: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    #if os(macOS)
+    /// The Mac draws the button without its fill while the window is inactive.
+    @Environment(\.appearsActive) private var isFilled
+    #else
+    private let isFilled = true
+    #endif
+
     func body(content: Content) -> some View {
-        content
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .tint(Theme.accent)
-            .foregroundStyle(Theme.onAccent)
-            .fontWeight(.semibold)
+        Group {
+            if isEnabled {
+                content
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                    .foregroundStyle(isFilled ? AnyShapeStyle(Theme.onAccent) : AnyShapeStyle(.primary))
+            } else {
+                // A disabled filled button keeps part of the accent, on which no text colour reads well in both modes.
+                content.buttonStyle(.bordered)
+            }
+        }
+        .buttonBorderShape(.capsule)
+        .fontWeight(.semibold)
         #if os(iOS)
-            .controlSize(.large)
+        .controlSize(.large)
         #endif
     }
 }

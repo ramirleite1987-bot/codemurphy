@@ -60,10 +60,16 @@ struct ModelsView: View {
         ForEach(draft.models) { $model in
             Section(model.name) {
                 LabeledContent("Provedor", value: Labels.provider(model.provider))
-                TextField("Modelo", text: $model.model)
-                    .autocorrectionDisabled()
                 #if os(iOS)
-                    .textInputAutocapitalization(.never)
+                // A text field on the iPhone shows its title only while it is empty.
+                LabeledContent("Modelo") {
+                    TextField("Modelo", text: $model.model)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+                #else
+                TextField("Modelo", text: $model.model).autocorrectionDisabled()
                 #endif
                 if model.provider != "anthropic" {
                     Picker("Raciocínio", selection: $model.reasoning) {
@@ -137,13 +143,20 @@ private struct NumberField: View {
     @Binding var value: Int?
 
     var body: some View {
-        LabeledContent(title) {
-            TextField(title, value: $value, format: .number.grouping(.never), prompt: Text("Padrão"))
-                .labelsHidden()
-                .multilineTextAlignment(.trailing)
-            #if os(iOS)
-                .keyboardType(.numberPad)
-            #endif
+        #if os(iOS)
+        // LabeledContent gives half of the row to the field and cuts the title.
+        HStack {
+            Text(title).layoutPriority(1)
+            field.keyboardType(.numberPad)
         }
+        #else
+        LabeledContent(title) { field }
+        #endif
+    }
+
+    private var field: some View {
+        TextField(title, value: $value, format: .number.grouping(.never), prompt: Text("Padrão"))
+            .labelsHidden()
+            .multilineTextAlignment(.trailing)
     }
 }

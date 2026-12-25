@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import CodeMurphyKit
 
@@ -124,5 +125,15 @@ struct StoreTests {
         #expect(store.overview.days.last?.failed == 1)
         #expect(store.metrics?.findings == 29)
         #expect(defaults.string(forKey: "server") == nil && defaults.stringArray(forKey: "knownErrors") == nil)
+    }
+
+    /// The first screen reads only `isConnected`, so connecting must notify whoever read it.
+    @Test func connectingNotifiesWhoReadsIsConnected() async {
+        let store = store()
+        await confirmation { changed in
+            withObservationTracking { _ = store.isConnected } onChange: { changed() }
+            await store.startDemo()
+        }
+        #expect(store.isConnected)
     }
 }

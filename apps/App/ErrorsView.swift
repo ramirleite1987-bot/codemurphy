@@ -175,7 +175,7 @@ struct ErrorDetailView: View {
                 .padding(.vertical, 6)
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(error.title).font(.title2.bold()).foregroundStyle(.primary)
+                    Text(error.title).font(.title2.bold()).foregroundStyle(Color.primary)
                     Text(subtitle).font(.subheadline)
                 }
                 .textCase(nil)

@@ -32,7 +32,8 @@ public final class PanelStore {
     /// Called when a session ends, because nothing is watched until the person signs in again.
     @ObservationIgnored public var onSessionEnd: (() -> Void)?
 
-    @ObservationIgnored public private(set) var api: (any PanelAPI)?
+    /// Observed: `isConnected` decides between the connection screen and the sections.
+    public private(set) var api: (any PanelAPI)?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let connect: (URL) -> any PanelAPI
     @ObservationIgnored private var generation = 0

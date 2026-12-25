@@ -54,7 +54,7 @@ struct RunsView: View {
     private var layout: some View {
         List {
             if !store.runs.isEmpty {
-                Section { ForEach(shown) { NavigationLink(value: Router.Destination.run($0)) { RunRow(run: $0) } } }
+                Section { ForEach(shown) { run in NavigationLink(value: Router.Destination.run(run)) { RunRow(run: run) } } }
             }
         }
         .overlay { if shown.isEmpty { empty } }
@@ -89,6 +89,7 @@ struct RunsView: View {
 struct RunDetailView: View {
     @Environment(PanelStore.self) private var store
     @Environment(Router.self) private var router
+    @Environment(\.openURL) private var openURL
     let run: Run
     @State private var detail: RunDetail?
     @State private var problem: String?
@@ -154,7 +155,9 @@ struct RunDetailView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if let url = run.url { Link("Abrir no GitHub", destination: url) }
+                if let url = run.url {
+                    Button("Abrir no GitHub", systemImage: "arrow.up.forward.square") { openURL(url) }.help("Abrir no GitHub")
+                }
                 if canEvaluate {
                     Button("Avaliar respostas") {
                         router.evaluation.prepare(run)
@@ -194,7 +197,7 @@ struct RunDetailView: View {
                 }
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(run.name).font(.title2.bold()).foregroundStyle(.primary)
+                    Text(run.name).font(.title2.bold()).foregroundStyle(Color.primary)
                     Text(subtitle).font(.subheadline)
                 }
                 .textCase(nil)

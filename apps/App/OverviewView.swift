@@ -179,6 +179,8 @@ struct RunsChart: View {
         }
         .chartForegroundStyleScale(domain: Self.series, range: [Theme.barOK, Theme.barFailed, Theme.barOther])
         .chartYScale(domain: 0...top)
+        // Room for the last day, whose label is dropped when it does not fit.
+        .chartXScale(range: .plotDimension(endPadding: 14))
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: min(4, top + 1))) { value in
                 AxisGridLine()
