@@ -96,7 +96,7 @@ revisão local e o modo `comment` mantêm o filtro de confiança.
 | Resultado da verificação completa | Decisão |
 | --- | --- |
 | Existe achado confirmado ou estático publicável | Solicitar alterações |
-| Nenhum achado publicável, mas há alto ou crítico sem confirmação | Suspender a aprovação e indicar a linha para revisão humana |
+| Nenhum achado publicável, mas há alto ou crítico sem confirmação | Suspender a aprovação e mostrar o achado no [aviso do PR](#aviso-de-revisão-não-concluída), para revisão humana |
 | Nenhum achado publicável e nenhuma divergência grave | Aprovar |
 
 Por exemplo, um problema crítico com confiança de 0,69 e limiar de 0,70
@@ -129,7 +129,14 @@ publicação está ligada e o veredito é suspenso, o CodeMurphy comenta na
 conversa do PR que aquele commit não foi aprovado, com os motivos, quantos
 achados ficaram sem publicar e o link da execução. O comentário é um só por
 PR: novos pushes o atualizam e a próxima revisão publicada o marca como
-concluída. Rascunhos e PRs pulados por bot, rótulo ou configuração não recebem
+concluída.
+
+Quando o motivo é um achado alto ou crítico que o verificador não confirmou, o
+aviso mostra até cinco deles, com link para a linha, título e explicação, e diz
+que podem estar errados. O resumo da execução lista todos. Assim, quem abre o PR
+sabe o que conferir antes de aprovar.
+
+Rascunhos e PRs pulados por bot, rótulo ou configuração não recebem
 o aviso. Com `review.reuse_unchanged`, o aviso também guarda quais arquivos já
 foram lidos sem achados, e a execução seguinte continua do que falta. Se o GitHub
 recusar o comentário, o resultado da execução não muda e

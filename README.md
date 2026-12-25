@@ -367,7 +367,7 @@ revisão. O veredito exige cobertura integral e verificação dos candidatos
 do modelo principal. Uma falha suspende a publicação. Achados altos ou
 críticos dentro do escopo passam pelo verificador mesmo abaixo de
 `min_confidence`. Se houver divergência sobre um deles, o robô suspende
-a aprovação e indica a linha para revisão humana.
+a aprovação e o aviso no PR mostra o achado e a linha para revisão humana.
 
 Siga o [guia de ativação do GitHub App](docs/github-app.md) para instalar
 o App, configurar as credenciais no GitHub e habilitar o workflow.

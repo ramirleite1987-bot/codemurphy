@@ -11,7 +11,7 @@ from .context import MAX_CONTEXT_BYTES, MAX_EXCERPT_SOURCE_BYTES, project_excerp
 from .diff import parse_patch
 from .explore import MAX_FILE_BYTES, Repository, ToolError
 from .http import RequestError, json_request
-from .render import comment, markdown, notice, notice_done, safe_replacement, verdict_summary
+from .render import UNCONFIRMED, comment, markdown, notice, notice_done, safe_replacement, verdict_summary
 from .review import publication_findings, unresolved_serious
 
 REVIEW_MODES = ("comment", "approve-reject")
@@ -583,7 +583,7 @@ def publish(api, pull, report, config, *, publisher=None, scope="primary", revie
     else:
         event = ("REQUEST_CHANGES" if findings else "APPROVE") if formal else "COMMENT"
     if event == "APPROVE" and unresolved_serious(report["candidates"][config.primary], report.get("verification")):
-        raise PublicationWithheld("Unconfirmed serious findings require manual review before approval")
+        raise PublicationWithheld(UNCONFIRMED)
     disposition = f" ({event})" if formal else ""
     _verify(api, pull)
     publisher = review_publisher(api, publisher)

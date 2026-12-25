@@ -171,12 +171,13 @@ runs:
         cd -- "$GITHUB_ACTION_PATH"
         status=0
         "${CM_PYTHON:-python}" -E -s -m codemurphy "${args[@]}" || status=$?
-        # A failed model request, a partial diff or no reviewable file is not a clean PR: say so on the run, even when the caller tolerates the failure.
+        # A failed model request, a partial diff, no reviewable file or a withheld approval is not a clean PR: say so on the run, even when the caller tolerates the failure.
         if [[ -s "$report" ]]; then
           "${CM_PYTHON:-python}" -I -c '
         import json, sys
         report = json.load(open(sys.argv[1], encoding="utf-8"))
-        for model, stats in (report.get("models") or {}).items():
+        verifier = report.get("verification") or {}
+        for model, stats in [*(report.get("models") or {}).items(), (verifier.get("reviewer"), verifier)]:
             if stats.get("failed_requests"):
                 failed, total = stats.get("failed_requests"), stats.get("requests")
                 errors = "; ".join(stats.get("errors") or ())[:300]
@@ -193,6 +194,10 @@ runs:
             print(f"::warning title=CodeMurphy::No reviewable files: none of the {files} changed files is covered by review.include and "
                   "review.exclude, so the model was not called. To review them, add their paths to review.include in the "
                   "configuration of the base branch.")
+        unconfirmed = verifier.get("unresolved_ids")
+        if unconfirmed and not (report.get("findings") or verifier.get("failed_requests")):
+            print(f"::warning title=CodeMurphy::Approval withheld: {len(unconfirmed)} serious finding(s) that the second reviewer did "
+                  "not confirm. They may be wrong: check them before approving. The summary of this run says where they are.")
         ' "$report" || true
         fi
         exit "$status"

@@ -63,6 +63,9 @@ CAUSES = tuple((re.compile(pattern, re.IGNORECASE), kind, title, cause) for patt
      "As regras review.include e review.exclude deixaram todos os arquivos alterados de fora, então o modelo não foi "
      "chamado. Se eles devem ser revisados, inclua os caminhos em review.include, na configuração da branch base: mudar "
      "só no PR não tem efeito."),
+    (r"Approval withheld:", "unconfirmed", "Achado grave sem confirmação",
+     "O segundo revisor não confirmou um achado alto ou crítico, então o CodeMurphy não aprovou o PR nem publicou uma revisão. "
+     "Não é falha da execução: o aviso no PR e o resumo da execução dizem onde está o achado, para alguém decidir se ele procede."),
     (r"lost communication|runner has received a shutdown|no space left", "runner", "Falha no runner",
      "O runner caiu, ficou sem disco ou perdeu a conexão durante o job."),
 ))
