@@ -46,13 +46,14 @@ class Api(FakeGitHub):
 
 class NoticeTests(TestCase):
     def run_cli(self, *, lines=1, files=None, conversation=(), reviews=(), draft=False, refuse=False, reply=CLEAN,
-                flags=("--publish",), models=({"id": "m", "provider": "openai-compatible", "model": "x"},), **review):
+                flags=("--publish",), models=({"id": "m", "provider": "openai-compatible", "model": "x"},),
+                context=None, **review):
         files = files or [entry(lines=lines)]
         api = Api({PREFIX: pull(count=len(files), draft=draft), compare_path(BASE): comparison(BASE, files),
                    PREFIX + "/reviews?per_page=100&page=1": list(reviews),
                    THREAD + "?per_page=100&page=1": list(conversation)})
         api.notices, api.refuse = [], refuse
-        config = {"models": list(models),
+        config = {"models": list(models), "context": context or {},
                   "review": {"language": "Português do Brasil",
                              "approval": {"require_verifier": False, "require_addressed": False}, **review}}
         api.blob = lambda *args, **kwargs: json.dumps(config).encode()

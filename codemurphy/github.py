@@ -1,5 +1,6 @@
 """Read PRs from GitHub and publish reviews against a stable snapshot."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -488,16 +489,21 @@ def posted_fingerprints(api, pull, publisher):
 def recent_comments(api, repo, days, *, now=None):
     """Review comments on every PR of the repository updated in the last `days` days, newest first (at most 1000)."""
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    found = []
-    for page in range(1, 11):
+
+    def read(page):
         comments = api.request(f"/repos/{repo}/pulls/comments?sort=created&direction=desc&since={since}"
                                f"&per_page=100&page={page}")
         if not isinstance(comments, list):
             raise GitHubError("Invalid GitHub review comment list")
-        found.extend(comments)
-        if len(comments) < 100:
-            break
-    return found
+        return comments
+    pages = [read(1)]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        # One page after another would hold the review of a busy repository for many seconds.
+        for more in (range(2, 6), range(6, 11)):
+            if all(len(page) == 100 for page in pages):
+                pages += pool.map(read, more)
+    last = next((number for number, page in enumerate(pages) if len(page) < 100), len(pages))
+    return [comment for page in pages[:last + 1] for comment in page]
 
 
 def can_write(api, repo, login):

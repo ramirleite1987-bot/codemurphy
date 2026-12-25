@@ -1,5 +1,6 @@
 """Command-line entry point for local review, GitHub delivery, and evaluation."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import json
@@ -214,38 +215,41 @@ def _github(args):
         limited = {"changed_lines": changed_lines, "max_changed_lines": config.max_changed_lines}
     if args.publish and not static_only and config.verify_with and args.publish_scope != "primary":
         raise ConfigError("Verified publication requires --publish-scope primary; compare mode still reports shadow models")
-    refs, warnings = ((), ()) if static_only else github_refs(
-        api, GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or token), pr, config, files=review_files)
-    if args.publish and any(r.private for r in refs):
-        raise GitHubError("Private linked context requires report-only mode")
-    answered = ()
-    if config.learn and not static_only:
-        try:
-            if not publisher:
-                raise GitHubError("--publisher-login is required to tell which findings are its own")
-            answered = lessons.learn(recent_comments(api, pr.repo, config.learn.days), publisher,
-                                     lambda login: can_write(api, pr.repo, login))
-        except (GitHubError, AttributeError, KeyError, TypeError) as exc:
-            detail = str(exc) if isinstance(exc, GitHubError) else "unexpected GitHub response"
-            warnings = [*warnings, f"Replies to earlier findings unavailable: {detail}"]
+    # With nothing for the models to read, there is no point in fetching what goes with it.
+    reading = not static_only and bool(reviewable(review_files, config)[0])
+    refs, warnings, answered = (), (), ()
     memory = kept = reused = None
-    if config.reuse_unchanged and args.publish and not static_only and args.mode == "primary" and not args.incremental:
-        key = next(m.api_key_env for m in config.models if m.id == config.primary)
-        try:
-            memory = reuse.Memory(os.getenv(key or ""), pr.repo, pr.number, config, refs, formal=formal)
-        except ValueError as exc:
-            warnings = [*warnings, f"{exc}; every file was reviewed"]
-        else:
-            kept, reused = _keep(api, pr, config, memory, publisher)
+    if reading:
+        remember = config.reuse_unchanged and args.publish and args.mode == "primary" and not args.incremental
+        # These do not depend on each other: together they take as long as the slowest one.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            context = pool.submit(github_refs, api, GitHub(os.getenv("CODEMURPHY_CONTEXT_TOKEN") or token), pr, config,
+                                  files=review_files)
+            replies = pool.submit(_replies, api, pr, config, publisher) if config.learn else None
+            texts = pool.submit(lambda: own_texts(api, pr, review_publisher(api, publisher))) if remember else None
+        refs, warnings = context.result()
+        if args.publish and any(r.private for r in refs):
+            raise GitHubError("Private linked context requires report-only mode")
+        if replies:
+            answered, problems = replies.result()
+            warnings = [*warnings, *problems]
+        if texts:
+            key = next(m.api_key_env for m in config.models if m.id == config.primary)
+            try:
+                memory = reuse.Memory(os.getenv(key or ""), pr.repo, pr.number, config, refs, formal=formal)
+            except ValueError as exc:
+                warnings = [*warnings, f"{exc}; every file was reviewed"]
+            else:
+                kept, reused = _keep(texts.result, pr, config, memory)
     with ExitStack() as cleanup:
         repository = None
-        if config.explore and not static_only:
+        if config.explore and reading:
             try:
                 repository = cleanup.enter_context(github_repository(pr.repo, pr.head, pr.files, config, token))
             except (GitError, OSError):
                 warnings = [*warnings, "The repository could not be fetched, so the review saw only the diff and the "
                                        "configured context"]
-        if repository is None and config.verify_files and not static_only:
+        if repository is None and config.verify_files and reading:
             repository = PullFiles(api, pr, config)
         report = run_review(config, review_files, refs, mode=args.mode, static_only=static_only, formal=formal,
                             pr_text=pr.text, source={"kind": "github", "repo": pr.repo, "pr": pr.number,
@@ -265,7 +269,7 @@ def _github(args):
     if pr.diff_base is not None:
         report["source"]["diff_base"] = pr.diff_base
     if config.approval is not None:
-        _score(api, pr, report, config, args, publisher, static_only)
+        _score(api, pr, report, config, args, publisher, not reading)
     primary = args.publish_scope == "primary" and args.publish
     ids = [config.primary] if primary and not static_only else list(report["models"])
     findings = publication_findings(report, args.publish_scope) if args.publish else report["findings"]
@@ -310,10 +314,25 @@ def _run_url():
     return None
 
 
-def _keep(api, pr, config, memory, publisher):
-    """The paths whose earlier result stands (review.reuse_unchanged), and what the report says about them."""
+def _replies(api, pr, config, publisher):
+    """The earlier findings a maintainer answered (review.learn_from_replies), and why they could not be read."""
     try:
-        earlier = memory.read(own_texts(api, pr, review_publisher(api, publisher)))
+        if not publisher:
+            raise GitHubError("--publisher-login is required to tell which findings are its own")
+        return lessons.learn(recent_comments(api, pr.repo, config.learn.days), publisher,
+                             lambda login: can_write(api, pr.repo, login)), ()
+    except (GitHubError, AttributeError, KeyError, TypeError) as exc:
+        detail = str(exc) if isinstance(exc, GitHubError) else "unexpected GitHub response"
+        return (), (f"Replies to earlier findings unavailable: {detail}",)
+
+
+def _keep(texts, pr, config, memory):
+    """The paths whose earlier result stands (review.reuse_unchanged), and what the report says about them.
+
+    `texts()` gives what the publisher already wrote on the PR, where that result is, or raises.
+    """
+    try:
+        earlier = memory.read(texts())
     except (GitHubError, AttributeError, KeyError, TypeError) as exc:
         detail = str(exc) if isinstance(exc, GitHubError) else "unexpected GitHub response"
         return frozenset(), {"since": None, "reason": f"the earlier result could not be read: {detail}"}
@@ -335,7 +354,7 @@ def _notify(api, pr, reasons, config, publisher, *, findings=0, state=None):
     return None
 
 
-def _score(api, pr, report, config, args, publisher, static_only):
+def _score(api, pr, report, config, args, publisher, no_model):
     """Attach the score-based verdict (review.approval) to the report, in report-only runs too."""
     policy = config.approval
     findings = publication_findings(report, args.publish_scope)
@@ -350,7 +369,7 @@ def _score(api, pr, report, config, args, publisher, static_only):
         else:
             rows = approval_gate.classify(threads, publisher=publisher or "codemurphy[bot]", pr_author=pr.author,
                                           current=current, policy=policy)
-            if policy.check_threads and not static_only and config.primary:
+            if policy.check_threads and not no_model and config.primary:
                 model = next(m for m in config.models if m.id == config.primary)
                 report["warnings"].extend(approval_gate.judge(rows, pr.files, model, config))
     report["approval"] = approval_gate.decide(findings, rows, policy, threads_checked=checked)

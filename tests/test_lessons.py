@@ -114,15 +114,20 @@ class ReviewTests(TestCase):
 
 
 class GitHubTests(TestCase):
-    def test_reads_recent_comments_page_by_page(self):
+    def test_reads_recent_comments_until_a_page_is_not_full(self):
         path = (f"/repos/{REPO}/pulls/comments?sort=created&direction=desc&since=2026-01-01T00:00:00Z"
                 "&per_page=100&page={}")
-        first, second = [root(n) for n in range(100)], [root(100)]
-        api = FakeGitHub({path.format(1): first, path.format(2): second})
-        self.assertEqual(recent_comments(api, REPO, 1, now=datetime(2026, 1, 2, tzinfo=timezone.utc)), first + second)
-        api = FakeGitHub({path.format(1): {"message": "no"}})
-        with self.assertRaises(GitHubError):
-            recent_comments(api, REPO, 1, now=datetime(2026, 1, 2, tzinfo=timezone.utc))
+
+        def read(*pages):
+            api = FakeGitHub({path.format(number): page for number, page in enumerate(pages, 1)})
+            return recent_comments(api, REPO, 1, now=datetime(2026, 1, 2, tzinfo=timezone.utc)), len(api.calls)
+        full = [[root(page * 100 + n) for n in range(100)] for page in range(12)]
+        self.assertEqual(read([root(1)]), ([root(1)], 1))
+        self.assertEqual(read(full[0], [root(100)], [], [], []), (full[0] + [root(100)], 5))
+        self.assertEqual(read(*full), ([comment for page in full[:10] for comment in page], 10))
+        for bad in ([{"message": "no"}], [full[0], full[1], {"message": "no"}, [], []]):
+            with self.assertRaises(GitHubError):
+                read(*bad)
 
     def test_write_permission(self):
         def api(answer):
