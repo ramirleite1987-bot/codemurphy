@@ -14,6 +14,7 @@ RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 _TOO_MUCH_STATUSES = frozenset({413, 504})
 EMPTY_RESPONSE_ERROR = ("Model returned no answer: its output tokens went to reasoning "
                         "(provider reported an empty response); use a non-reasoning model or more output tokens")
+TIMEOUT_ERROR = "The provider did not answer within the timeout"
 
 
 USER_AGENT = f"codemurphy/{__version__}"
@@ -175,7 +176,7 @@ def call(model, system, data, timeout, *, schema=None, key=None, tools=None):
             # The model used its whole output budget (usually on reasoning) and wrote no answer; the same
             # request would do it again, so it is not retried.
             raise ModelError(EMPTY_RESPONSE_ERROR, too_much=True) from None
-        raise ModelError(str(exc), retryable=exc.status in RETRYABLE_STATUSES,
+        raise ModelError(TIMEOUT_ERROR if exc.reason == "timeout" else str(exc), retryable=exc.status in RETRYABLE_STATUSES,
                          status=exc.status, retry_after=exc.retry_after,
                          too_much=exc.reason == "timeout" or exc.status in _TOO_MUCH_STATUSES) from None
     try:

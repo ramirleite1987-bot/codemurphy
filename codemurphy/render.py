@@ -336,6 +336,9 @@ def markdown(report, *, summary=False, issues=None):
                 lines.append(f"\n{plain(model)}: {', '.join(plain(x) for x in stats['errors'])}.")
             if split := stats.get("split_batches"):
                 lines.append(f"\n{plain(model)}: {split} batch(es) got no answer as a whole and were reviewed in smaller parts.")
+            if repeated := stats.get("repeated_requests"):
+                lines.append(f"\n{plain(model)}: {repeated} request(s) got stuck and were sent again; what the first copy used is "
+                             "unknown.")
             if reasons := stats.get("rejected_reasons"):
                 labels = ", ".join(f"{plain(reason)}: {count}" for reason, count in reasons.items())
                 lines.append(f"\n{plain(model)} rejected findings: {labels}.")
@@ -371,6 +374,8 @@ def markdown(report, *, summary=False, issues=None):
             lines.append(f"\nSecond review ({reviewer}): "
                          f"{verification['confirmed']}/{verification['checked']} confirmed, "
                          f"{verification['failed_requests']} failed batches, {verification['withheld']} beyond the cap.")
+            if repeated := verification.get("repeated_requests"):
+                lines.append(f"{repeated} request(s) got stuck and were sent again.")
             if verification.get("unproven_ids"):
                 lines.append(f"{len(verification['unproven_ids'])} of the kept findings could not be proved or disproved.")
             if verification.get("unclear_ids"):

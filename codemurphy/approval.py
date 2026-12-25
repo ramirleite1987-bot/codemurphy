@@ -9,6 +9,7 @@ cleared by resolving them: CodeMurphy never decides for a person that their comm
 import json
 import re
 
+from .patience import Patient
 from .providers import ModelError, call
 from .redact import redact
 
@@ -155,7 +156,7 @@ def _excerpt(files, path, line):
 
 def judge(rows, files, model, config, provider=None):
     """Ask the primary model about the threads in the "check" state. Returns warnings."""
-    provider = provider or call
+    provider = Patient(provider or call, config.max_parallel)
     pending = [r for r in rows if r["state"] == "check"]
     if not pending:
         return []

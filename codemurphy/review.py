@@ -20,6 +20,7 @@ from .config import RUBRIC, SEVERITIES, is_test, match_path, sensitive_path
 from .context import ReferenceIndex
 from .diff import halves, make_batches, scan_coverage, scan_lines
 from .explore import GUIDE, MAX_LINES, MAX_RESULT_CHARS, SUBMIT, Session, ToolError, converse
+from .patience import Patient
 from .providers import ModelError, Reply, call
 from .quotes import WHOLE, Quote, distinct
 from .redact import redact
@@ -1201,6 +1202,7 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
     `kept` (reuse.Memory) holds the paths whose earlier result stands, for review.reuse_unchanged: the models do not get
     them again, and the report says which files the next review may keep.
     """
+    provider = Patient(provider, config.max_parallel)
     checker = _Explorer(repository) if repository and config.verify_files else None
     if config.explore is None or repository and not repository.searchable:
         repository = None
@@ -1316,6 +1318,9 @@ def run_review(config, files, refs=(), *, mode="primary", static_only=False, pro
                         item.setdefault("parts", {})[model.id] = len(outcome.parts)
                     if explored := _explored(outcome.rows):
                         item.setdefault("explored", {})[model.id] = explored["explored"]
+    for identifier, metrics in [*stats.items(), *([(config.verify_with, verification)] if verification else [])]:
+        if repeated := provider.repeated[identifier]:
+            metrics["repeated_requests"] = repeated
     proposed = (results["static"] + results[config.primary] if config.verify_with and models else
                 [item for issues in results.values() for item in issues])
     findings = merge_findings(_confirmed(proposed, verification))
