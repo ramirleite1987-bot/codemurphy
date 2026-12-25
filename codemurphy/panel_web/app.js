@@ -47,9 +47,9 @@ function empty(...content) {
   return el("p", { class: "empty" }, content);
 }
 
-function kpis(cards) {
-  return el("div", { class: "kpis" }, cards.map(([label, value, kind]) =>
-    el("div", { class: "kpi" + (kind ? " " + kind : "") }, el("span", {}, label), el("b", {}, value))));
+// [label, value] pairs; the value comes first on screen, so the label is read as its unit.
+function factList(cells) {
+  return cells.map(([label, value]) => el("div", {}, el("dt", {}, label), el("dd", {}, value)));
 }
 
 // The period and repository chosen at the top apply to Visão geral, Execuções and Erros.
@@ -68,50 +68,66 @@ function number(value, suffix = "") {
   return value === null || value === undefined || value === "" ? "—" : fmt.format(Number(value)) + suffix;
 }
 
-function table(result, labels = {}) {
+function table(result, labels = {}, formats = {}) {
   if (!result || !result.rows.length) return empty("Sem dados no período.");
   const numeric = result.columns.map((_, i) => result.rows.every((row) => row[i] === null || typeof row[i] === "number"));
+  const text = (cell, i) => {
+    const format = formats[result.columns[i]];
+    if (cell == null) return "—";
+    return format ? format(cell) : numeric[i] ? number(cell) : String(cell).slice(0, 60);
+  };
   return el("div", { class: "scroll" }, el("table", {},
     el("thead", {}, el("tr", {}, result.columns.map((c, i) => el("th", { class: numeric[i] ? "num" : "" }, labels[c] || c)))),
-    el("tbody", {}, result.rows.map((row) => el("tr", {}, row.map((cell, i) => el("td", { class: numeric[i] ? "num" : "" },
-      numeric[i] ? number(cell) : cell == null ? "—" : String(cell).slice(0, 60))))))));
+    el("tbody", {}, result.rows.map((row) => el("tr", {}, row.map((cell, i) => el("td", { class: numeric[i] ? "num" : "" }, text(cell, i))))))));
+}
+
+const ROLES = { primary: "Principal", verifier: "Verificador" };
+
+// The run history (GitHub) and the telemetry (PostHog) arrive apart; the four places exist from the start, so nothing jumps.
+const facts = { "duração mediana": "—", achados: "—", "confirmados pelo verificador": "—", "custo estimado": "—" };
+
+function showFacts(changes) {
+  Object.assign(facts, changes);
+  $("facts").replaceChildren(...factList(Object.entries(facts)));
 }
 
 let metricsRequest = 0;
 async function loadMetrics() {
   const request = ++metricsRequest;
-  $("kpis").replaceChildren();
+  showFacts({ achados: "—", "confirmados pelo verificador": "—", "custo estimado": "—" });
+  $("m-more").replaceChildren();
   $("models-table").replaceChildren();
+  status("m-status", "");
   if (!state.info.metrics) {
-    status("m-status", "");
-    $("kpis").replaceChildren(empty("O PostHog não está configurado neste painel (posthog.project_id e a credencial posthog-key)."));
+    status("m-status", "Achados e custo dependem do PostHog, que não está configurado neste painel (posthog.project_id e a credencial posthog-key).");
     return;
   }
-  status("m-status", "Carregando…");
   try {
     const data = await api("/api/metrics?" + period());
     if (request !== metricsRequest) return;
     const [s] = data.summary.rows;
     const col = (name) => (s ? s[data.summary.columns.indexOf(name)] : null);
-    status("m-status", "");
     if (!(col("runs") > 0)) {
-      $("kpis").replaceChildren(empty("Nenhuma métrica chegou ao PostHog no período. O histórico acima vem do GitHub; custo, "
-        + "tokens e achados aparecem quando o workflow do repositório recebe posthog-api-key (aba Instalar)."));
+      status("m-status", "Nenhuma métrica chegou ao PostHog no período. Custo e achados aparecem quando o workflow do repositório "
+        + "recebe posthog-api-key (aba Instalar).");
       return;
     }
-    const confirmed = col("checked") > 0 && col("confirmed") != null
-      ? `${number(col("confirmed"))} / ${number(col("checked"))}` : "—";
-    $("kpis").replaceChildren(kpis([
-      ["Revisões", number(col("runs"))], ["Incompletas", number(col("incomplete_pct"), "%")],
-      ["Linhas preparadas", number(col("prepared_pct"), "%")], ["Achados", number(col("findings"))],
-      ["Confirmados / verificados", confirmed],
-      ["Duração p50", number(col("p50_seconds"), " s")], ["Duração p90", number(col("p90_seconds"), " s")],
-      ["Duração p95", number(col("p95_seconds"), " s")], ["Tokens", number(col("tokens"))],
-      ["Custo estimado", col("usd") == null ? "—" : usd.format(col("usd"))],
-    ]));
-    $("models-table").replaceChildren(el("h3", {}, "Por modelo"), table(data.models, { model: "Modelo", role: "Função",
-      runs: "Execuções", failure_pct: "Falhas %", p50_seconds: "p50 s", p90_seconds: "p90 s", p95_seconds: "p95 s",
-      input_tokens: "Tokens entrada", output_tokens: "Tokens saída", usd: "USD", findings: "Achados" }));
+    showFacts({ achados: number(col("findings")),
+      "confirmados pelo verificador": col("checked") > 0 && col("confirmed") != null
+        ? `${number(col("confirmed"))} de ${number(col("checked"))}` : "—",
+      "custo estimado": col("usd") == null ? "—" : usd.format(col("usd")) });
+    $("m-more").replaceChildren(el("details", {}, el("summary", {}, "Cobertura, tempo e tokens das revisões"),
+      el("dl", { class: "facts" }, factList([
+        ["revisões", number(col("runs"))], ["incompletas", number(col("incomplete_pct"), "%")],
+        ["linhas preparadas", number(col("prepared_pct"), "%")], ["tokens", number(col("tokens"))],
+        ["duração p50", duration(col("p50_seconds"))], ["duração p90", duration(col("p90_seconds"))],
+        ["duração p95", duration(col("p95_seconds"))]]))));
+    const percent = (value) => number(value, "%");
+    $("models-table").replaceChildren(el("h2", {}, "Por modelo"), table(data.models, { model: "Modelo", role: "Função",
+      runs: "Execuções", failure_pct: "Falhas", p50_seconds: "Tempo p50", p90_seconds: "Tempo p90", p95_seconds: "Tempo p95",
+      input_tokens: "Tokens de entrada", output_tokens: "Tokens de saída", usd: "Custo", findings: "Achados" },
+    { role: (role) => ROLES[role] || role, failure_pct: percent, p50_seconds: duration, p90_seconds: duration, p95_seconds: duration,
+      usd: (value) => usd.format(value) }));
   } catch (error) {
     if (request === metricsRequest) status("m-status", error.message, "error");
   }
@@ -134,7 +150,7 @@ function modelLabel(m) {
   const notes = [m.name === m.id ? null : m.id, m.context ? `${fmt.format(Math.round(m.context / 1000))} mil de contexto` : null,
     m.zdr === true ? "sem retenção" : m.zdr === false ? "guarda dados" : null, m.training ? "usa dados para treino" : null,
     m.free ? "grátis: pode recusar fora do OpenCode" : null];
-  return [m.name, ...notes.filter(Boolean)].join(" · ");
+  return [m.name, ...notes.filter(Boolean)].join(", ");
 }
 
 // The page asks again after five minutes, or at once when a key is typed or the last answer was an error.
@@ -309,6 +325,7 @@ function renderSecrets() {
 const APPROVAL_DEFAULTS = { min_score: 80, penalties: { low: 2, medium: 10, high: 30, critical: 100 },
   require_addressed: true, human_threads: true, check_threads: true, require_verifier: true };
 const SEVERITY_KEYS = ["low", "medium", "high", "critical"];
+const SEVERITIES = { low: "Baixa", medium: "Média", high: "Alta", critical: "Crítica" };
 const APPROVAL_FLAGS = { "ap-addressed": "require_addressed", "ap-human": "human_threads",
   "ap-check": "check_threads", "ap-verifier": "require_verifier" };
 
@@ -324,9 +341,9 @@ function approvalPreview(policy) {
   const min = approvalValue(policy, "min_score");
   const parts = ["medium", "high"].map((severity) => {
     const score = Math.max(0, 100 - penalty(policy, severity));
-    return `1 achado ${severity} → ${score} (${score >= min ? "aprova" : "solicita alterações"})`;
+    return `um de severidade ${SEVERITIES[severity].toLowerCase()} deixa ${score} (${score >= min ? "aprova" : "solicita alterações"})`;
   });
-  return `Exemplos: sem achados → 100; ${parts.join("; ")}.`;
+  return `Sem achados, o score é 100. Entre os achados, ${parts.join(" e ")}.`;
 }
 
 function renderIdentity() {
@@ -584,8 +601,8 @@ function renderRepos() {
   const shown = wiz.repos.filter((r) => r.repo.toLowerCase().includes(filter)).slice(0, 120);
   $("w-repos").replaceChildren(...shown.map((r) => el("button", {
     type: "button", class: `repo ${r.repo === wiz.repo ? "selected" : ""}`, onclick: () => selectRepo(r.repo),
-  }, el("b", {}, r.repo), el("small", {}, `${r.private ? "privado" : "público"} · ${r.default_branch || "?"}`
-    + (r.admin ? "" : " · sem admin: secrets manuais")))));
+  }, el("b", {}, r.repo), el("small", { class: "meta" }, el("span", {}, r.private ? "privado" : "público"),
+    el("span", {}, r.default_branch || "?"), r.admin ? null : el("span", {}, "sem admin: secrets manuais")))));
 }
 
 async function selectRepo(repo) {
@@ -818,16 +835,18 @@ function bindWizard() {
 
 // --- Start ----------------------------------------------------------------------------------
 
-const TABS = ["overview", "runs", "errors", "evaluate", "models", "install"];
+const TABS = { overview: "Visão geral", runs: "Execuções", errors: "Erros", evaluate: "Avaliar respostas", models: "Modelos",
+  install: "Instalar" };
 
 function showTab(name) {
-  if (!TABS.includes(name)) name = "overview";
+  if (!Object.hasOwn(TABS, name)) name = "overview";
   for (const button of document.querySelectorAll("nav button")) {
     const active = button.dataset.tab === name;
     button.classList.toggle("active", active);
     if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   }
-  for (const tab of TABS) $(`tab-${tab}`).hidden = tab !== name;
+  $("page-title").textContent = TABS[name];
+  for (const tab of Object.keys(TABS)) $(`tab-${tab}`).hidden = tab !== name;
   $("filters").hidden = !["overview", "runs", "errors"].includes(name);
   if (location.hash.slice(1) !== name) history.replaceState(null, "", "#" + name);
   if (name === "models" && !state.config) loadConfig();
