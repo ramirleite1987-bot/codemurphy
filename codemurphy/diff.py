@@ -1,5 +1,5 @@
 """Turn unified patches into bounded, verifiable review input."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import groupby
 import json
 import re
@@ -259,6 +259,23 @@ def _fill(groups, config, *, whole):
     return batches, reviewed
 
 
+def _fit(files, config):
+    """The batches of these files, the changed lines they cover, and the configuration with the size they needed.
+
+    A crowded request finds less than a small one, so batches only grow when that makes the difference between a complete
+    review and one that needs more than max_batches, step by step and within max_diff_chars.
+    """
+    expected = sum(file.expected for file in files)
+    batches, reviewed = _fill([files], config, whole=False)
+    larger = config
+    while reviewed < expected and larger.chunk_chars * 5 // 4 * config.max_batches <= 1.5 * config.max_diff_chars:
+        larger = replace(larger, chunk_chars=larger.chunk_chars * 5 // 4)
+        candidate, covered = _fill([files], larger, whole=False)
+        if covered == expected:
+            return candidate, covered, larger
+    return batches, reviewed, config
+
+
 def halves(batch, config):
     """Cut a batch in two near its middle, where it hurts the reading least; None when only one part has changes."""
     changed = [position for position, line in enumerate(batch) if line.changed]
@@ -285,12 +302,12 @@ def make_batches(files, config: Config, kept=frozenset()):
     left_out = [file for kind in skipped.values() for file in kind]
     reused = [file for file in eligible if file.path in kept]
     pending = [file for file in eligible if file.path not in kept]
-    batches, reviewed = _fill([pending], config, whole=False)
+    batches, reviewed, sized = _fit(pending, config)
     if config.group_files:
         groups = related_groups(pending)
         # Keeping files whole can need more batches than allowed: never trade coverage for a better grouping.
         for whole in (False, True):
-            candidate, covered = _fill(groups, config, whole=whole)
+            candidate, covered = _fill(groups, sized, whole=whole)
             if covered >= reviewed:
                 batches, reviewed = candidate, covered
     total = sum(file.expected for file in eligible)
@@ -300,6 +317,7 @@ def make_batches(files, config: Config, kept=frozenset()):
                      "unreviewable_files": sum(file.missing for file in eligible),
                      "incomplete_patches": truncated, "eligible_lines": total, "reviewed_lines": reviewed,
                      "omitted_lines": max(0, total - covered), "batches": len(batches),
+                     **({"batch_chars": sized.chunk_chars} if sized != config else {}),
                      "partial": covered != total or bool(truncated),
                      **({"reused_files": len(reused), "reused_lines": covered - reviewed} if reused else {}),
                      **({"skipped_files": {kind: len(group) for kind, group in sorted(skipped.items())},

@@ -360,7 +360,7 @@ def _validate(item, anchors, refs, config, source, *, formal=False):
     if _left_out(item, config, source, formal=formal):
         return None
     anchor = (anchors.get(_text(item, "anchor_id", 16)) if config.anchored_evidence else
-              _anchor(item, anchors, config.chunk_chars))
+              _anchor(item, anchors, config.max_diff_chars))
     if anchor is None:
         raise FindingError("unknown_diff_anchor")
     severity, category = item.get("severity"), item.get("category")

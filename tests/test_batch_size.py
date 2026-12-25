@@ -1,5 +1,6 @@
 """Larger batches: review.compact_diff names each file once, review.split_batches retries in parts what got no answer."""
 from collections import Counter
+from dataclasses import replace
 import json
 import threading
 import time
@@ -87,6 +88,46 @@ class CompactDiffTests(TestCase):
         self.assertEqual(counts["compact", False][0], 600)
         for anchored in (False, True):
             self.assertGreater(counts["compact", anchored][0], 1.5 * counts["plain", anchored][0])
+
+
+class GrowingBatchTests(TestCase):
+    """Batches only grow for a change that does not fit in max_batches of the configured size."""
+
+    def make(self, lines, *, max_diff_chars=60_000, max_batches=8, **review):
+        files = [added(f"src/file{n}.ts", *(f"const value_{i} = compute({n}, {i});" for i in range(lines // 4))) for n in range(4)]
+        cfg = load_config({"review": {"chunk_chars": 3000, "max_batches": max_batches, "max_diff_chars": max_diff_chars,
+                                      "compact_diff": True, **review}})
+        batches, coverage = make_batches(files, cfg)
+        sizes = [len(json.dumps(_diff(batch, cfg, {}), separators=(",", ":"))) for batch in batches]
+        return coverage, sizes
+
+    def test_a_change_that_fits_keeps_the_configured_size(self):
+        coverage, sizes = self.make(400)
+        self.assertFalse(coverage["partial"])
+        self.assertNotIn("batch_chars", coverage)
+        self.assertLessEqual(max(sizes), 3000)
+
+    def test_a_larger_one_grows_only_as_much_as_it_needs(self):
+        before, _ = self.make(800, max_diff_chars=24_000)
+        self.assertEqual((before["partial"], before["batches"], "batch_chars" in before), (True, 8, False))
+        for grouped in (False, True):
+            coverage, sizes = self.make(800, group_files=grouped)
+            self.assertEqual((coverage["partial"], coverage["reviewed_lines"], coverage["batch_chars"]), (False, 800, 4687))
+            self.assertTrue(3000 < max(sizes) <= 4687, sizes)
+            self.assertLessEqual(coverage["batches"], 8)
+
+    def test_a_change_above_the_total_budget_stays_as_it_was(self):
+        coverage, sizes = self.make(2400)
+        self.assertEqual((coverage["partial"], coverage["batches"], "batch_chars" in coverage), (True, 8, False))
+        self.assertLessEqual(max(sizes), 3000)
+
+    def test_the_summary_says_it(self):
+        cfg = config(two=False, chunk_chars=300, max_batches=2, max_diff_chars=4000)
+        files = [added("a.ts", *(f"call({n});" for n in range(40)))]
+        text = markdown(run_review(cfg, files, provider=lambda *_: answer(findings=[])))
+        self.assertRegex(text, r"did not fit in batches of the configured size, so each one had up to \d+ characters")
+        self.assertNotIn("did not fit", markdown(run_review(replace(cfg, chunk_chars=2000), files,
+                                                            provider=lambda *_: answer(findings=[]))))
 
 
 class HalvesTests(TestCase):

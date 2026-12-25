@@ -306,6 +306,8 @@ def markdown(report, *, summary=False, issues=None):
                          f"{scope['unchanged_files']} PR files unchanged since then were not reviewed again.")
         else:
             lines.append(f"Full review: {plain(scope['reason'])}.")
+    if size := cov.get("batch_chars"):
+        lines.append(f"The change did not fit in batches of the configured size, so each one had up to {size} characters.")
     if cov["partial"]:
         lines.append("**Partial diff:** Some changes could not be reviewed.")
     if report["mode"] == "static":

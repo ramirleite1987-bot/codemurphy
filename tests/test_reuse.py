@@ -190,7 +190,7 @@ class ReviewTests(TestCase):
         self.assertEqual(stats(report, "filtered"), (1, [a, long]))
         report = self.review([self.a, self.long], broken=[long], **SMALL)
         self.assertEqual(stats(report, "failed_requests"), (2, [a]))
-        report = self.review([self.a, self.long], max_batches=2, **SMALL)
+        report = self.review([self.a, self.long], max_batches=2, max_diff_chars=2 * SMALL["chunk_chars"], **SMALL)
         self.assertEqual((report["coverage"]["partial"], report["clean_files"]), (True, [a]))
         report = self.review([self.a, replace(self.b, incomplete=True), replace(self.b, path="x.py", lines=(), missing=True)])
         self.assertEqual(report["clean_files"], [a])
@@ -324,7 +324,7 @@ class GitHubTests(TestCase):
         self.assertNotIn(LINE, second.notice)
 
     def test_a_change_above_the_batch_limit_is_covered_in_more_than_one_run(self):
-        pr = Pr(**SMALL, max_batches=1)
+        pr = Pr(**SMALL, max_batches=1, max_diff_chars=SMALL["chunk_chars"])
         files = [self.a, self.b, self.c]
         for done in (5, 10):
             result = pr.run(FIRST, files)
