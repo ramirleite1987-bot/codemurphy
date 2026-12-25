@@ -11,3 +11,7 @@ dist/
 codemurphy-report.json
 codemurphy-benchmark.json
 .DS_Store
+.swiftpm/
+xcuserdata/
+.build/
+DerivedData/

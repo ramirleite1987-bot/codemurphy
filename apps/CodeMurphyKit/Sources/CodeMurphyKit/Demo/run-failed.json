@@ -1,0 +1,33 @@
+{
+ "run": {
+  "id": 1000,
+  "repo": "acme/payments",
+  "pr": 120,
+  "title": "Trocar o cliente de cobrança",
+  "event": "pull_request",
+  "branch": "feature/120",
+  "state": "failed",
+  "conclusion": "failure",
+  "attempt": 1,
+  "at": "2026-12-23T16:41:00Z",
+  "seconds": 38,
+  "url": "https://github.com/acme/payments/actions/runs/1000",
+  "review": null
+ },
+ "jobs": [
+  {
+   "name": "Model review",
+   "conclusion": "failure",
+   "seconds": 38,
+   "url": "https://github.com/acme/payments/actions/runs/1000/job/10000"
+  }
+ ],
+ "issues": [
+  {
+   "job": "Model review",
+   "step": "Review",
+   "message": "deepseek: 4/4 model requests failed (HTTP 401). The review is incomplete."
+  }
+ ],
+ "report": null
+}

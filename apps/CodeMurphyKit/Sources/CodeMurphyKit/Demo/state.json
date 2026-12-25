@@ -1,0 +1,17 @@
+{
+ "version": "demo",
+ "repos": [
+  "acme/payments",
+  "acme/web"
+ ],
+ "runners": [
+  "github",
+  "vps",
+  "vps-review"
+ ],
+ "config_path": ".codemurphy.json",
+ "config_paths": {},
+ "dashboard_url": null,
+ "metrics": true,
+ "github": true
+}

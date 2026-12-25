@@ -1,0 +1,61 @@
+{
+ "run": {
+  "id": 998,
+  "repo": "acme/payments",
+  "pr": 119,
+  "title": "Paginar o extrato de transações",
+  "event": "pull_request",
+  "branch": "feature/119",
+  "state": "ok",
+  "conclusion": "success",
+  "attempt": 1,
+  "at": "2026-12-22T19:05:00Z",
+  "seconds": 131,
+  "url": "https://github.com/acme/payments/actions/runs/998",
+  "review": null
+ },
+ "jobs": [
+  {
+   "name": "Model review",
+   "conclusion": "success",
+   "seconds": 131,
+   "url": "https://github.com/acme/payments/actions/runs/998/job/9980"
+  }
+ ],
+ "issues": [],
+ "report": {
+  "skipped": null,
+  "publication": null,
+  "findings": [
+   {
+    "id": "F1",
+    "path": "src/statement/pagination.ts",
+    "line": 42,
+    "severity": "high",
+    "title": "A última página vem vazia",
+    "text": "Quando o total é múltiplo de 50, o cálculo cria uma página a mais e o cliente recebe uma lista vazia. Use Math.ceil(total / size) e trate o total zero.",
+    "code": "const pages = Math.floor(total / size) + 1;"
+   },
+   {
+    "id": "F2",
+    "path": "src/statement/repository.ts",
+    "line": 88,
+    "severity": "medium",
+    "title": "Uma consulta por transação dentro do laço",
+    "text": "Um extrato com 50 transações faz 51 consultas. Busque os recebedores de uma vez, por lista de ids.",
+    "code": "await payees.find(tx.payeeId)"
+   },
+   {
+    "id": "F3",
+    "path": "src/statement/route.ts",
+    "line": 19,
+    "severity": "low",
+    "title": "Cursor inválido devolve erro 500",
+    "text": "O cursor da URL é decodificado sem validação. Responda 400 quando ele não puder ser lido.",
+    "code": "decodeCursor(req.query.cursor)"
+   }
+  ],
+  "total": 3,
+  "warnings": []
+ }
+}
