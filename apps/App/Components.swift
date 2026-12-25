@@ -147,11 +147,16 @@ struct EmptyState: View {
     var body: some View {
         if let problem {
             ContentUnavailableView {
-                Label("Sem resposta do painel", systemImage: "wifi.slash")
+                Label(store.needsSignIn ? "O login venceu" : "Sem resposta do painel",
+                      systemImage: store.needsSignIn ? "person.badge.key" : "wifi.slash")
             } description: {
                 Text(problem)
             } actions: {
-                Button("Tentar de novo") { Task { await store.refresh() } }
+                if store.needsSignIn {
+                    SignInButton()
+                } else {
+                    Button("Tentar de novo") { Task { await store.refresh() } }
+                }
             }
         } else if loading {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -167,9 +172,11 @@ struct StaleNotice: View {
 
     var body: some View {
         if let problem = store.problem, store.history != nil {
-            Label("\(problem) Mostrando os dados de \(Labels.when(store.updatedAt)).", systemImage: "wifi.slash")
+            Label("\(problem) Mostrando os dados de \(Labels.when(store.updatedAt)).",
+                  systemImage: store.needsSignIn ? "person.badge.key" : "wifi.slash")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            if store.needsSignIn { SignInButton() }
         }
     }
 }

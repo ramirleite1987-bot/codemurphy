@@ -20,6 +20,8 @@ func makeRun(_ number: Int, _ state: RunState, at: String, seconds: Double? = ni
         at: ISO8601DateFormatter().date(from: at), seconds: seconds, url: nil, review: nil)
 }
 
+let noBrowser: PanelBrowser = { _, _ in throw PanelFailure.unexpected }
+
 /// A panel whose answers a test changes between refreshes.
 final class FakePanel: PanelAPI, @unchecked Sendable {
     var active: [RunError] = []
@@ -27,11 +29,18 @@ final class FakePanel: PanelAPI, @unchecked Sendable {
     var errorsFailure: PanelFailure?
     var stateFailure: PanelFailure?
     var history = RunHistory(runs: [], sources: [], telemetryError: nil)
+    var signIns = 0
     var onRuns: (@Sendable (Int) async -> Void)?
 
     func state() async throws -> PanelState {
         if let stateFailure { throw stateFailure }
         return PanelState(version: "1", repos: ["acme/web", "acme/payments"], metrics: false, github: true)
+    }
+
+    func signIn(with browser: PanelBrowser) async throws {
+        _ = try await browser(URL(string: "https://vps01/_gate/app")!, "codemurphy")
+        signIns += 1
+        stateFailure = nil
     }
 
     func runs(days: Int) async throws -> RunHistory {

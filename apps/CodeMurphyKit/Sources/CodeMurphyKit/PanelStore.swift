@@ -17,6 +17,8 @@ public final class PanelStore {
     public private(set) var problem: String?
     /// Runs loaded but the errors did not; they are read apart because they take much longer.
     public private(set) var reportProblem: String?
+    /// The session of the passkey gate ended. Only the person can open another.
+    public private(set) var needsSignIn = false
     public private(set) var isDemo = false
     public private(set) var server: URL?
 
@@ -26,6 +28,9 @@ public final class PanelStore {
 
     /// Called with the errors that started failing since the last check.
     @ObservationIgnored public var onNewErrors: (([RunError]) -> Void)?
+
+    /// Called when a session ends, because nothing is watched until the person signs in again.
+    @ObservationIgnored public var onSessionEnd: (() -> Void)?
 
     @ObservationIgnored public private(set) var api: (any PanelAPI)?
     @ObservationIgnored private let defaults: UserDefaults
@@ -51,15 +56,26 @@ public final class PanelStore {
     public var isConnected: Bool { api != nil }
     public var now: Date { isDemo ? DemoPanel.now : .now }
 
-    /// Saves the address only after a panel answers on it.
-    public func connect(to text: String) async throws {
+    /// Saves the address only after a panel answers on it. The browser opens only when a passkey gate asks for a login.
+    public func connect(to text: String, browser: PanelBrowser) async throws {
         let url = try PanelAddress.parse(text)
         let candidate = connect(url)
-        let answer = try await candidate.state()
+        let answer: PanelState
+        do { answer = try await candidate.state() } catch PanelFailure.signInNeeded {
+            try await candidate.signIn(with: browser)
+            answer = try await candidate.state()
+        }
         reset()
         (server, api, state) = (url, candidate, answer)
         defaults.set(url.absoluteString, forKey: "server")
         if let repo, !answer.repos.contains(repo) { select(repo: nil) }
+        await refresh()
+    }
+
+    /// Opens a new session after the last one ended.
+    public func signIn(with browser: PanelBrowser) async throws {
+        guard let api else { return }
+        try await api.signIn(with: browser)
         await refresh()
     }
 
@@ -70,6 +86,7 @@ public final class PanelStore {
     }
 
     public func disconnect() {
+        if let api { Task { await api.signOut() } }
         reset()
         defaults.removeObject(forKey: "server")
     }
@@ -78,6 +95,7 @@ public final class PanelStore {
         generation += 1
         (state, history, report, metrics, updatedAt) = (nil, nil, nil, nil, nil)
         (problem, reportProblem, isLoading, isDemo, server, api) = (nil, nil, false, false, nil, nil)
+        needsSignIn = false
         // Another panel has other errors: the first answer is the new starting point.
         watch = ErrorWatch()
         defaults.removeObject(forKey: "knownErrors")
@@ -111,7 +129,7 @@ public final class PanelStore {
             async let errors = Self.attempt { try await api.errors(days: days) }
             let answer = try await api.state()
             guard current == generation else { return }
-            state = answer
+            (state, needsSignIn) = (answer, false)
             async let totals: Void = loadMetrics(current)
             let loaded = try await runs
             guard current == generation else { return }
@@ -131,6 +149,10 @@ public final class PanelStore {
         } catch {
             guard current == generation, !(error is CancellationError) else { return }
             problem = error.localizedDescription
+            if case PanelFailure.signInNeeded = error, !needsSignIn {
+                needsSignIn = true
+                onSessionEnd?()
+            }
         }
     }
 

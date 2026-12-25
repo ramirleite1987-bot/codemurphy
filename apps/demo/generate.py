@@ -2,7 +2,7 @@
 
 The data is made up, but the answers come from the real panel code with a fake GitHub and a fake PostHog, so the apps
 are tested against the format the panel really sends. Run `python apps/demo/generate.py` after changing the API.
-`python apps/demo/generate.py --serve 8787` serves the same data as a panel.
+`python apps/demo/generate.py --serve 8787` serves the same data as a panel; host names after the port are accepted too.
 """
 import base64
 import hashlib
@@ -196,6 +196,7 @@ def build():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--serve"]:  # A panel over HTTP with the same data, for LivePanelTests.
         demo = demo_panel(int(sys.argv[2]) if len(sys.argv) > 2 else 8787)
+        demo.settings["allowed_hosts"] = sys.argv[3:]
         panel.serve(demo.settings, demo)
         sys.exit()
     OUTPUT.mkdir(parents=True, exist_ok=True)

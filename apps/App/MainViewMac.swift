@@ -107,6 +107,9 @@ struct MenuBarView: View {
         VStack(alignment: .leading, spacing: 12) {
             if !store.isConnected {
                 Text("Conecte o seu painel para acompanhar as revisões.")
+            } else if store.needsSignIn {
+                Text("O login venceu. Entre de novo para continuar recebendo avisos.")
+                SignInButton()
             } else if let error = store.allActiveErrors.first {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(error.title).font(.headline)
@@ -168,7 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let error = store.report?.errors.first(where: { $0.id == id }) { router.open(error) }
             router.showWindow()
         }
-        store.onNewErrors = { [alerts] errors in alerts.send(errors) }
+        store.onNewErrors = { [alerts] errors in
+            alerts.send(errors.map { ($0.id, $0.title, "Falhou na última execução de \($0.repo).") })
+        }
+        store.onSessionEnd = { [alerts] in
+            alerts.send([("sign-in", "O login no painel venceu", "Entre de novo para continuar recebendo avisos de erros.")])
+        }
         polling = Task { [store, router] in
             await start(store, router)
             while !Task.isCancelled {
@@ -192,16 +200,16 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Asks for permission the first time there is something to say.
-    func send(_ errors: [RunError]) {
+    func send(_ alerts: [(id: String, title: String, body: String)]) {
         let center = UNUserNotificationCenter.current()
         Task {
             guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
-            for error in errors {
+            for alert in alerts {
                 let content = UNMutableNotificationContent()
-                content.title = error.title
-                content.body = "Falhou na última execução de \(error.repo)."
+                content.title = alert.title
+                content.body = alert.body
                 content.sound = .default
-                try? await center.add(UNNotificationRequest(identifier: error.id, content: content, trigger: nil))
+                try? await center.add(UNNotificationRequest(identifier: alert.id, content: content, trigger: nil))
             }
         }
     }

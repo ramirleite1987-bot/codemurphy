@@ -1,14 +1,14 @@
 import Foundation
 
-/// Where the panel is. Plain HTTP is accepted only where the traffic stays in a private network: the panel has no login
-/// and its answers hold repository names, findings and error messages.
+/// Where the panel is. Plain HTTP is accepted only where the traffic stays in a private network: the panel itself
+/// has no login and its answers hold repository names, findings and error messages.
 public enum PanelAddress {
     public enum Problem: LocalizedError, Equatable {
         case invalid, publicHTTP
 
         public var errorDescription: String? {
             switch self {
-            case .invalid: "Endereço inválido. Use algo como http://vps01:6811."
+            case .invalid: "Endereço inválido. Use algo como https://vps01.sua-tailnet.ts.net:6811."
             case .publicHTTP: "Esse endereço é público. Use https, ou o nome da máquina na sua tailnet."
             }
         }
@@ -16,7 +16,11 @@ public enum PanelAddress {
 
     public static func parse(_ text: String) throws -> URL {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.contains("://") { text = "http://" + text }
+        // Tailscale serves full machine names with a certificate; a short name or an IP can only be plain HTTP.
+        if !text.contains("://") {
+            let host = URLComponents(string: "http://" + text)?.host?.lowercased() ?? ""
+            text = (host.hasSuffix(".ts.net") ? "https://" : "http://") + text
+        }
         guard let parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased(),
               ["http", "https"].contains(scheme), let host = parts.host?.lowercased(), !host.isEmpty,
               parts.user == nil, parts.password == nil else { throw Problem.invalid }

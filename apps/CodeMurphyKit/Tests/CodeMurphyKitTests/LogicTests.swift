@@ -4,7 +4,7 @@ import Testing
 
 struct AddressTests {
     @Test(arguments: [("vps01:6811", "http://vps01:6811"), (" http://vps01:6811/x?y#z ", "http://vps01:6811"),
-                      ("vps01.tail1.ts.net", "http://vps01.tail1.ts.net"), ("100.101.2.3:6811", "http://100.101.2.3:6811"),
+                      ("vps01.tail1.ts.net:6811", "https://vps01.tail1.ts.net:6811"), ("http://vps01.tail1.ts.net", "http://vps01.tail1.ts.net"), ("100.101.2.3:6811", "http://100.101.2.3:6811"),
                       ("127.0.0.1:8787", "http://127.0.0.1:8787"), ("https://panel.example.com", "https://panel.example.com"),
                       ("[fd7a:115c::1]:6811", "http://[fd7a:115c::1]:6811")])
     func accepted(text: String, url: String) throws {

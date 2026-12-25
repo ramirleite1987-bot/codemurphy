@@ -15,12 +15,34 @@ struct StoreTests {
         let defaults = isolatedDefaults()
         let store = store(defaults)
         panel.stateFailure = .unreachable(host: "vps01")
-        await #expect(throws: PanelFailure.unreachable(host: "vps01")) { try await store.connect(to: "vps01") }
+        await #expect(throws: PanelFailure.unreachable(host: "vps01")) { try await store.connect(to: "vps01", browser: noBrowser) }
         #expect(!store.isConnected && defaults.string(forKey: "server") == nil)
         panel.stateFailure = nil
-        try await store.connect(to: "vps01:6811")
+        try await store.connect(to: "vps01:6811", browser: noBrowser)
         #expect(store.repos.count == 2)
         #expect(self.store(defaults).server?.absoluteString == "http://vps01:6811")
+    }
+
+    @Test func signsInOnlyWhenTheGateAsks() async throws {
+        let store = store()
+        var ended = 0
+        store.onSessionEnd = { ended += 1 }
+        panel.stateFailure = .signInNeeded
+        await #expect(throws: CancellationError.self) {
+            try await store.connect(to: "vps01") { _, _ in throw CancellationError() }
+        }
+        #expect(!store.isConnected)
+        let browser: PanelBrowser = { start, _ in start }
+        try await store.connect(to: "vps01", browser: browser)
+        #expect(store.isConnected && !store.needsSignIn && panel.signIns == 1)
+
+        // A session that ends is told once and keeps what was loaded.
+        panel.stateFailure = .signInNeeded
+        await store.refresh()
+        await store.refresh()
+        #expect(store.needsSignIn && ended == 1 && store.history != nil)
+        try await store.signIn(with: browser)
+        #expect(!store.needsSignIn && store.problem == nil && panel.signIns == 2)
     }
 
     @Test func alertsOnceForEachNewError() async throws {
@@ -29,7 +51,7 @@ struct StoreTests {
         var alerts: [[String]] = []
         store.onNewErrors = { alerts.append($0.map(\.id)) }
         panel.active = [runError("old")]
-        try await store.connect(to: "vps01")
+        try await store.connect(to: "vps01", browser: noBrowser)
         #expect(alerts.isEmpty, "the first answer is the starting point")
         panel.active.append(runError("new"))
         await store.refresh()
@@ -48,7 +70,7 @@ struct StoreTests {
         let store = store()
         var alerts: [String] = []
         store.onNewErrors = { alerts += $0.map(\.id) }
-        try await store.connect(to: "vps01")
+        try await store.connect(to: "vps01", browser: noBrowser)
         store.select(repo: "acme/payments")
         panel.active = [runError("web")]
         await store.refresh()
@@ -60,7 +82,7 @@ struct StoreTests {
         let store = store()
         var alerts = 0
         store.onNewErrors = { _ in alerts += 1 }
-        try await store.connect(to: "vps01")
+        try await store.connect(to: "vps01", browser: noBrowser)
         panel.active = [runError("older run")]
         await store.select(days: 90)
         #expect(alerts == 0)
@@ -69,7 +91,7 @@ struct StoreTests {
     @Test func aFailedRefreshKeepsWhatWasLoaded() async throws {
         let store = store()
         panel.history = RunHistory(runs: [makeRun(1, .ok, at: "2026-12-23T01:00:00Z")], sources: [], telemetryError: nil)
-        try await store.connect(to: "vps01")
+        try await store.connect(to: "vps01", browser: noBrowser)
         panel.errorsFailure = .timedOut
         await store.refresh()
         #expect(store.problem == nil && store.reportProblem != nil && store.report != nil)
@@ -83,7 +105,7 @@ struct StoreTests {
 
     @Test func aSlowAnswerDoesNotReplaceANewerOne() async throws {
         let store = store()
-        try await store.connect(to: "vps01")
+        try await store.connect(to: "vps01", browser: noBrowser)
         let panel = panel
         panel.onRuns = { days in if days == 90 { try? await Task.sleep(for: .milliseconds(200)) } }
         async let slow: Void = store.select(days: 90)
