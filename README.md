@@ -145,25 +145,33 @@ desligadas e funcionam com ou sem `context.explore`.
 | `checklists: true` | Acrescenta uma lista do que verificar em cada linguagem do lote | Alguns tokens por lote |
 | `large_changes: true` | Em mudanças grandes, planeja os riscos antes e faz uma segunda rodada | Uma chamada, mais uma por lote |
 
-**Política do verificador.** Com `verify_with`, o padrão `"confirm"` publica só o
-que o verificador confirma. `"refute"` publica tudo o que ele não desmentir: a
-refutação precisa copiar uma linha que exista no lote, no contexto ou no arquivo,
-e uma refutação sem essa linha é ignorada. Achados abaixo de `min_confidence`, que
-só chegam ao verificador em `approve-reject`, continuam exigindo confirmação. O
-relatório traz `verification.refuted` (motivo e linha) e `verification.unproven_ids`.
-Use `"confirm"` para publicar menos achados errados e `"refute"` para perder menos
-achados corretos. Com `context.explore` ou `verify_files`, o verificador recebe
-também o arquivo de cada achado, nas duas políticas.
+**Política do verificador.** Com `verify_with`, o verificador pode confirmar um
+achado, desmenti-lo ou dizer que não há prova. O padrão `"confirm"` publica só o que
+ele confirma. `"refute"` publica tudo o que ele não desmentir. Nas duas políticas,
+desmentir exige copiar uma linha de código que exista na mudança, no contexto ou no
+arquivo. Um comentário não serve, e sem essa linha o achado fica sem prova. Um achado
+desmentido não é publicado e não [suspende a
+aprovação](docs/review-modes.md#discordância-em-achados-graves). Achados abaixo de
+`min_confidence`, que só chegam ao verificador em `approve-reject`, continuam
+exigindo confirmação. O relatório traz `verification.refuted` (motivo e linha),
+`verification.unproven_ids` em `"refute"` e `verification.unclear_ids` em
+`"confirm"`, quando a resposta sobre um achado não ficou clara. Use `"confirm"` para
+publicar menos achados errados e `"refute"` para perder menos achados corretos. Com
+`context.explore` ou `verify_files`, o verificador recebe também o arquivo de cada
+achado, nas duas políticas.
 
 Definir `verify_policy` também permite usar em `verify_with` o mesmo modelo do
 principal, com outro `id`. É uma segunda leitura, não uma opinião independente, e
 por isso não basta para um veredito `approve-reject`, a menos que
 `review.approval.require_verifier` seja `false`.
 
-**Correção de achados.** Se o trecho citado existir em uma única linha alterada, o
-CodeMurphy ajusta a linha sem chamar o modelo. Senão, faz uma rodada de correção
-por lote, com até 10 achados. O que não for corrigido continua em
-`rejected_reasons`, e o total recuperado aparece em `models.<id>.repaired`.
+**Correção de achados.** Modelos copiam código melhor do que contam linhas. Por isso,
+com ou sem esta opção, vale o trecho citado: se ele não estiver na linha indicada, o
+CodeMurphy usa a linha alterada que o contém. Diferenças de espaço não contam, e um
+trecho cortado vale na linha indicada. O achado só é rejeitado se o trecho não existir
+ou se houver dúvida entre duas linhas. Com `repair_findings`, os rejeitados voltam ao
+modelo em uma rodada de correção por lote, com até 10 achados. O que não for corrigido
+continua em `rejected_reasons`, e o total recuperado aparece em `models.<id>.repaired`.
 
 **Mudanças grandes.** `large_changes` aceita
 `{"min_lines": 200, "plan": true, "second_round": true}`; `min_lines` conta só os
@@ -182,13 +190,14 @@ menos risco. Todas ficam em `review`, vêm desligadas e funcionam separadas.
 | Opção | O que faz | Cuidado |
 | --- | --- | --- |
 | `verify_files: true` | O verificador recebe o arquivo de cada achado, e não só o diff | Mais texto, só quando há achado |
+| `verify_files: "repository"` | Além disso, procura no repositório inteiro os nomes citados no achado | Baixa o commit, só quando há achado |
 | `skip_files: ["tests", "generated"]` | Tira testes, lockfiles e código gerado da revisão por modelo | Vale só o caminho: código real com esses nomes também fica sem revisão |
 | `compact_diff: true` | Escreve o caminho do arquivo uma vez por lote, e não em cada linha | Muda o formato que o modelo lê |
 | `split_batches: true` | Divide e reenvia o lote que o modelo não conseguiu responder | Até seis chamadas a mais nesse lote |
 | `reuse_unchanged: true` | Mantém, entre pushes do mesmo PR, o resultado dos arquivos que não mudaram | Pode perder um defeito que só outro arquivo revela |
 
 Na simulação com os 50 pushes reais dos PRs deste repositório, com lotes de 3.000
-caracteres, as chamadas caíram 46% com as opções ligadas e 72% quando os lotes
+caracteres, as chamadas caíram 47% com as opções ligadas e 72% quando os lotes
 também dobraram de tamanho. Veja [as medidas e como
 repeti-las](docs/review-quality.md#quanto-cada-push-envia-ao-modelo).
 
@@ -197,12 +206,25 @@ arquivo, fora do trecho que aparece no diff. Com `verify_files`, que exige
 `verify_with`, o verificador recebe no mesmo pedido o arquivo de cada achado como
 ele fica depois da mudança. Arquivos de até 500 linhas e 24.000 caracteres vão
 inteiros. Dos maiores, vão até 120 linhas de cada lado do achado e o começo do
-arquivo. Vão também as linhas do PR que usam os nomes citados no achado. O pedido
-cresce em até cerca de 60.000 caracteres, sem nenhuma chamada a mais. No GitHub, os
-arquivos são lidos pela API no commit revisado, só quando há achado e sem baixar o
-repositório; basta `contents: read`. Credenciais e `review.exclude` continuam de
-fora, mas o provedor do verificador passa a receber código que não está no diff. Se
-um arquivo não puder ser lido, a conferência segue com o diff e um aviso.
+arquivo. Vão também as linhas do PR que usam os nomes citados no achado e as que o PR
+remove nas outras partes do arquivo: são elas que desmentem que o código antigo
+continua lá. O pedido cresce em até cerca de 70.000 caracteres, sem nenhuma chamada a
+mais. No GitHub, os arquivos são lidos pela API no commit revisado, só quando há
+achado e sem baixar o repositório; basta `contents: read`. Credenciais e
+`review.exclude` continuam de fora, mas o provedor do verificador passa a receber
+código que não está no diff. Se um arquivo não puder ser lido, a conferência segue com
+o diff e um aviso.
+
+**Procurar no repositório inteiro.** Um achado como "ninguém trata este caso" pode ser
+desmentido em um arquivo que o PR não mudou. Com `verify_files: "repository"`, o
+verificador recebe também até três linhas por nome citado no achado, uma de cada
+arquivo do resto do repositório. Chamadas vêm antes de importações e comentários, e o
+programa vem antes dos testes. Quando um nome não é usado em mais nenhum lugar, o
+pedido diz isso, e um achado correto pode ser confirmado. No GitHub, o commit é baixado
+uma vez, sem histórico e sem arquivos acima de 200 KB, e só quando o primeiro achado
+chega ao verificador; basta `contents: read`. Se a busca falhar, a conferência segue
+com os arquivos do PR e um aviso. Com `context.explore`, o repositório já está
+disponível e nada mais é baixado.
 
 **Pular testes e gerados.** `"generated"` cobre lockfiles, arquivos minificados,
 snapshots e nomes como `*.gen.*` e `*.pb.go`. `"tests"` cobre pastas como `tests/`
@@ -219,7 +241,10 @@ Com ele, o PR pode ser aprovado sem que ninguém leia esses arquivos, e quem abr
 escolhe os nomes: código colocado em `generated/` ou `tests/` passa sem revisão. Se
 isso for um risco no projeto, exija revisão humana nesses caminhos.
 
-**O que o modelo não vê.** Isto vale para toda revisão, sem opção para ligar. Quando o
+**O que o modelo não vê.** Isto vale para toda revisão, sem opção para ligar. As
+mudanças de um arquivo podem ficar em pedidos diferentes. Cada pedido diz em
+`partial_files` quais dos seus arquivos continuam em outro, e dizer que algo falta,
+está repetido ou continua lá passa a exigir prova nas linhas mostradas. Quando o
 PR muda testes que não vão para os modelos, por `exclude`, `include` ou `skip_files`,
 eles são avisados para não cobrar esses testes. Se mesmo assim um achado da categoria
 `tests` disser o que um deles faz, o achado é descartado e conta em
@@ -320,7 +345,7 @@ Para auditar a entrada, gere um relatório com `--format json --output review.js
 e examine `context_trace`:
 
 ```sh
-jq '.context_trace[] | {batch, diff_paths, also_changed, references, explored, rules, reviewers, verifier}' review.json
+jq '.context_trace[] | {batch, diff_paths, partial_files, also_changed, references, explored, rules, reviewers, verifier}' review.json
 ```
 
 Cada lote lista os arquivos e intervalos selecionados, o commit, os índices
@@ -334,6 +359,9 @@ arquivos gerados e `review.categories` para ajustar o escopo. `*` casa
 dentro de um segmento; `**` atravessa diretórios. Ajuste
 `min_severity`, `min_confidence`, `max_comments`, `max_parallel` e os
 orçamentos `chunk_chars`, `max_diff_chars`, `max_context_chars` e `max_batches`.
+Se o diff couber em `max_diff_chars` mas pedir mais lotes do que `max_batches`, os lotes
+crescem aos poucos até a revisão ficar completa. Quando nem assim ela fica, eles
+mantêm o tamanho configurado e a revisão é parcial.
 Remoções seguidas das respectivas adições ficam no mesmo lote se o bloco
 couber em `chunk_chars`. Se o orçamento total não comportar esse bloco, a
 revisão fica parcial. Blocos maiores que um lote são divididos por linha.
@@ -376,8 +404,9 @@ ou solicita alterações na PR. Os apontamentos de linha aparecem na mesma
 revisão. O veredito exige cobertura integral e verificação dos candidatos
 do modelo principal. Uma falha suspende a publicação. Achados altos ou
 críticos dentro do escopo passam pelo verificador mesmo abaixo de
-`min_confidence`. Se houver divergência sobre um deles, o robô suspende
-a aprovação e o aviso no PR mostra o achado e a linha para revisão humana.
+`min_confidence`. Se ele não confirmar um deles nem mostrar a linha de código
+que o desmente, o robô suspende a aprovação e o aviso no PR mostra o achado e a
+linha para revisão humana.
 
 Siga o [guia de ativação do GitHub App](docs/github-app.md) para instalar
 o App, configurar as credenciais no GitHub e habilitar o workflow.
@@ -460,6 +489,12 @@ Para manter a revisão curta e evitar reprocessar o mesmo PR, configure em
 - `deadline`: segundos para toda a revisão por modelos. Cada chamada usa o
   menor valor entre `timeout` e o tempo restante, e nenhuma chamada começa
   com menos de 5 segundos sobrando. `0` (padrão) desliga.
+- `timeout`: segundos para cada chamada, do envio até a resposta inteira. Alguns
+  provedores aceitam um pedido e nunca respondem, e o mesmo pedido enviado de novo
+  volta em segundos. Por isso, a partir de 120 segundos, uma chamada sem resposta na
+  metade do tempo ganha uma segunda cópia, e vale a que responder antes. A cópia só sai
+  se houver vaga em `max_parallel` e pode ser cobrada pelo provedor. O total aparece em
+  `models.<id>.repeated_requests`.
 - `max_changed_lines`: acima desse total de linhas alteradas, o PR recebe só
   a checagem determinística e o resumo explica por quê. Arquivos fora de
   `include`, em `exclude` ou em `skip_files` (lockfiles, snapshots) não entram na

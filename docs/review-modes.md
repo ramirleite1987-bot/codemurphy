@@ -99,16 +99,30 @@ etapa e não suspende a aprovação.
 | Resultado da verificação completa | Decisão |
 | --- | --- |
 | Existe achado confirmado ou estático publicável | Solicitar alterações |
-| Nenhum achado publicável, mas há alto ou crítico sem confirmação | Suspender a aprovação e mostrar o achado no [aviso do PR](#aviso-de-revisão-não-concluída), para revisão humana |
-| Nenhum achado publicável e nenhuma divergência grave | Aprovar |
+| Nenhum achado publicável, mas há alto ou crítico que o verificador não confirmou nem desmentiu | Suspender a aprovação e mostrar o achado no [aviso do PR](#aviso-de-revisão-não-concluída), para revisão humana |
+| Nenhum achado publicável, e todo alto ou crítico foi desmentido por uma linha do código | Aprovar e mostrar na revisão cada achado desmentido, com o motivo e a linha |
+| Nenhum achado publicável e nenhuma pendência | Aprovar |
+
+Para desmentir um achado, o verificador precisa copiar a linha do código que contradiz
+um fato de que ele depende: a validação que "faltava" está lá, ou o código que
+"existia" foi removido. O CodeMurphy confere se a linha existe na mudança, no contexto
+ou no arquivo revisado. Um comentário não prova nada. A linha removida de que o próprio
+achado fala também não, nem uma que só mudou de lugar no arquivo. Sem uma linha
+válida, o achado grave continua sem confirmação e suspende a aprovação. O mesmo vale
+para um achado de qualquer severidade quando a resposta sobre ele não fica clara, por
+exemplo se confirmar e desmentir ao mesmo tempo. Até a versão 0.18, um achado grave
+desmentido também a suspendia.
+
+Isso não é uma garantia: a linha existe, mas a conclusão ainda é de um modelo. Por
+isso a aprovação lista os achados desmentidos, e quem abre o PR pode discordar.
 
 Por exemplo, um problema crítico com confiança de 0,69 e limiar de 0,70
-vai para o verificador. Se ele não confirmar, o CLI registra a pendência
+vai para o verificador. Se ele não confirmar nem desmentir, o CLI registra a pendência
 e retorna 2, inclusive na simulação sem publicação. O relatório lista
-os IDs encaminhados abaixo do limiar em `verification.escalated_ids`
-e os graves sem confirmação em `verification.unresolved_ids`. Consulte
-`candidates` para ver o diagnóstico original. Falhas de chamada e limites
-de verificação continuam suspendendo qualquer veredito.
+os IDs encaminhados abaixo do limiar em `verification.escalated_ids`,
+os desmentidos em `verification.refuted` e os que suspendem a aprovação em
+`verification.unresolved_ids`. Consulte `candidates` para ver o diagnóstico original.
+Falhas de chamada e limites de verificação continuam suspendendo qualquer veredito.
 
 ### Sugestões aplicáveis
 
@@ -134,7 +148,7 @@ achados ficaram sem publicar e o link da execução. O comentário é um só por
 PR: novos pushes o atualizam e a próxima revisão publicada o marca como
 concluída.
 
-Quando o motivo é um achado alto ou crítico que o verificador não confirmou, o
+Quando o motivo é um achado que o verificador não confirmou nem desmentiu, o
 aviso mostra até cinco deles, com link para a linha, título e explicação, e diz
 que podem estar errados. O resumo da execução lista todos. Assim, quem abre o PR
 sabe o que conferir antes de aprovar.

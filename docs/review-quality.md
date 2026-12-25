@@ -43,18 +43,20 @@ python -m examples.benchmark.pushes examples/benchmark/pushes.json \
   '{"review": {"chunk_chars": 6000, "max_batches": 32, "max_diff_chars": 96000, "skip_files": ["tests", "generated"], "compact_diff": true, "reuse_unchanged": true}}'
 ```
 
-O comando produz a primeira e a quinta linha da tabela. Cada linha soma uma mudança às anteriores.
+O comando produz a primeira e a quinta linha da tabela, medida na versão 0.19.0. Cada linha soma uma mudança às anteriores.
 
 | Configuração | Chamadas simuladas | Caracteres de sistema e entrada | Linhas cobertas | Revisões parciais |
 | --- | ---: | ---: | ---: | ---: |
-| Sem as opções | 985 | 6.127.060 | 23.117 de 34.452 (67%) | 17 de 50 |
-| `skip_files` com testes e gerados | 805 | 5.037.665 | 18.336 de 22.901 (80%) | 12 de 50 |
-| `compact_diff` | 627 | 3.911.881 | 20.348 de 22.901 (89%) | 5 de 50 |
-| `reuse_unchanged` | 527 | 3.277.920 | 20.589 de 22.901 (90%) | 5 de 50 |
-| Lotes de 6.000 caracteres | 271 | 2.408.006 | 20.859 de 22.901 (91%) | 4 de 50 |
-| Até 192.000 caracteres de diff | 298 | 2.663.069 | 22.901 de 22.901 (100%) | 0 de 50 |
+| Sem as opções | 985 | 6.516.226 | 23.117 de 34.452 (67%) | 17 de 50 |
+| `skip_files` com testes e gerados | 795 | 5.338.635 | 18.370 de 22.901 (80%) | 10 de 50 |
+| `compact_diff` | 624 | 4.165.625 | 20.395 de 22.901 (89%) | 4 de 50 |
+| `reuse_unchanged` | 524 | 3.490.140 | 20.636 de 22.901 (90%) | 4 de 50 |
+| Lotes de 6.000 caracteres | 271 | 2.524.695 | 20.859 de 22.901 (91%) | 4 de 50 |
+| Até 192.000 caracteres de diff | 298 | 2.792.817 | 22.901 de 22.901 (100%) | 0 de 50 |
 
-As linhas cobertas incluem as que mantiveram o resultado de um push anterior. O total cai na segunda linha porque `skip_files` tira da revisão 11.551 linhas de testes e arquivos gerados. Sozinhos, `compact_diff` e `reuse_unchanged` reduzem as chamadas em 17% e 10%. Com os limites padrão (12 lotes de 14.000 caracteres e 80.000 por revisão), as três opções juntas levam de 210 para 125 chamadas e de 3.291.215 para 1.828.902 caracteres.
+As linhas cobertas incluem as que mantiveram o resultado de um push anterior. O total cai na segunda linha porque `skip_files` tira da revisão 11.551 linhas de testes e arquivos gerados. Sozinhos, `compact_diff` e `reuse_unchanged` reduzem as chamadas em 17% e 10%. Com os limites padrão (12 lotes de 14.000 caracteres e 80.000 por revisão), as três opções juntas levam de 210 para 125 chamadas e de 3.383.997 para 1.884.552 caracteres.
+
+Desde a versão 0.19.0, os lotes crescem sozinhos quando o PR cabe em `max_diff_chars` mas pede mais lotes do que `max_batches`. O ganho aparece quando sobra espaço em `max_diff_chars`. Com lotes de 3.000 caracteres e até 192.000 de diff, as revisões parciais caem de 17 para 4 dos 50 pushes sem as outras opções, e de 5 para nenhuma com elas. As chamadas também caem, de 985 para 925 e de 527 para 509. Os caracteres sobem 10% e 8% em relação à 0.17.2, por dois motivos: mais linhas são lidas, e cada pedido passou a dizer [quais dos seus arquivos continuam em outro](../README.md#conferir-no-arquivo-e-gastar-menos). Esse aviso custa de 2% a 5% dos caracteres: quanto menor o lote, mais pedidos o repetem.
 
 Cuidados ao ler esses números:
 
