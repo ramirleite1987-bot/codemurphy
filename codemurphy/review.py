@@ -918,8 +918,11 @@ _IMPORT = re.compile(r"\s*(?:(?:import|from|use|using|include|#\s*include|requir
 
 
 def _candidate_guide(config):
-    where = "repository" if config.verify_files == "repository" else "changed files"
-    return f"mentions, when present, lists other lines of the {where} that use the names in the candidates, as path:line|text.\n"
+    guide = "mentions, when present, lists other lines of the {} that use the names in the candidates, as path:line|text.\n"
+    if config.verify_files != "repository":
+        return guide.format("changed files")
+    return guide.format("repository") + (f"It has at most {_MENTIONS_PER_NAME + _USES_PER_NAME} lines for a name. An empty list "
+                                         "means that no other line uses it, except in excluded or very large files.\n")
 
 
 def _place(issue, patch):
@@ -1028,13 +1031,18 @@ def _mentions(session, pack, issues):
     lines += [(path, line.number, line.text) for path, patch in repository.patches.items() if path not in paths
               for line in patch.lines if line.side == "RIGHT"]
     names = list(dict.fromkeys(name for issue in issues for name in _names(issue)))
-    elsewhere = _elsewhere(repository, names, paths, shown | {line[:2] for line in lines}
-                           ) if repository.config.verify_files == "repository" else {}
+    everywhere, elsewhere = repository.config.verify_files == "repository", {}
+    if everywhere:
+        elsewhere = _elsewhere(repository, names, paths, shown | {line[:2] for line in lines})
+        # After a failed search, a name that was not found proves nothing.
+        everywhere = not repository.unsearched
     lines = [line for line in lines if line[:2] not in shown]
-    found, room = {}, _MENTION_CHARS
+    found, nowhere, room = {}, {}, _MENTION_CHARS
     for name in names:
         word = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
         rows = list(islice((line for line in lines if name in line[2] and word.search(line[2])), _MENTIONS_PER_NAME))
+        if everywhere and not rows and not elsewhere.get(name):
+            nowhere[name] = []
         for path, number in elsewhere.get(name, ()):
             try:
                 rows.append((path, number, repository.lines(path)[number - 1]))
@@ -1044,9 +1052,9 @@ def _mentions(session, pack, issues):
             row = f"{path}:{number}|{text.strip()[:200]}"
             room -= len(row)
             if room < 0:
-                return found
+                return found | nowhere
             found.setdefault(name, []).append(row)
-    return found
+    return found | nowhere
 
 
 def _candidate_payload(pack, issues):

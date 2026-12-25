@@ -17,7 +17,7 @@ import test_verify_files
 
 RULE = "export const saveDraft = (input) => store(input);"
 CALL = "export const post = (body) => saveDraft(body);"
-NEVER = finding("src/draft.ts", 1, RULE, title="saveDraft is never called", detail="No line calls `saveDraft`.")
+NEVER = finding("src/draft.ts", 1, RULE, title="saveDraft is never called", detail="No line calls `saveDraft` or `dropDraft`.")
 
 
 class SearchTests(Project):
@@ -48,8 +48,9 @@ class SearchTests(Project):
     def test_calls_come_first_and_tests_last_with_one_line_of_each_file(self):
         self.review()
         self.assertEqual(self.sent["mentions"], {"saveDraft": [
-            f"src/api/route.ts:3|{CALL}", "data/large.ts:1|saveDraft(3);", "lib/far.ts:2|saveDraft(1);"]})
+            f"src/api/route.ts:3|{CALL}", "data/large.ts:1|saveDraft(3);", "lib/far.ts:2|saveDraft(1);"], "dropDraft": []})
         self.assertIn("other lines of the repository", self.guide)
+        self.assertIn("An empty list means that no other line uses it", self.guide)
         with patch("codemurphy.review._USES_PER_NAME", 9):
             self.review()
         self.assertEqual([row.split(":")[0] for row in self.sent["mentions"]["saveDraft"][3:]],
@@ -70,7 +71,7 @@ class SearchTests(Project):
     def test_a_search_that_fails_is_told_and_the_check_goes_on(self):
         with patch.object(Repository, "grep", side_effect=GitError("timed out")):
             report = self.review()
-        self.assertEqual(report["verification"]["failed_requests"], 0)
+        self.assertEqual((report["verification"]["failed_requests"], self.sent.get("mentions")), (0, None))
         self.assertIn("could not be searched", report["warnings"][0])
 
     def test_the_download_leaves_large_files_out_and_still_searches_the_others(self):
