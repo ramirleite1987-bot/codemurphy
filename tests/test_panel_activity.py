@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import threading
@@ -19,7 +20,8 @@ from codemurphy.providers import ModelError, Reply
 REPO, WEB = "acme/payments", "acme/web"
 A, B = "a" * 40, "b" * 40
 NOW = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
-ASSISTANTS = Path(panel.__file__).with_name("panel_web") / "assistants.js"
+WEB_DIR = Path(panel.__file__).with_name("panel_web")
+ASSISTANTS = WEB_DIR / "assistants.js"
 
 
 def run(number, conclusion="success", day=20, **changes):
@@ -378,6 +380,47 @@ class AssistantLinkTests(unittest.TestCase):
             quoted = command.split(" && " + start, 1)[1]
             shown = subprocess.run(["bash", "-c", "printf %s " + quoted], capture_output=True, text=True, check=True).stdout
             self.assertEqual(shown, prompt.replace("\x1b", " "))
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class PageTests(unittest.TestCase):
+    def js(self, expression):
+        # One scope for the scripts, as on the page.
+        source = "\n".join((WEB_DIR / name).read_text("utf-8") for name in ("activity.js", "app.js"))
+        code = ("process.env.TZ = 'America/Sao_Paulo'; globalThis.document = { addEventListener() {} }; "
+                f"require('vm').runInThisContext({json.dumps(source)}); "
+                f"console.log(JSON.stringify(require('vm').runInThisContext({json.dumps(expression)})))")
+        return json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True, timeout=20).stdout)
+
+    def test_the_result_is_the_verdict_of_a_review_or_the_state_of_the_run(self):
+        for state, publication, shown in (
+                ("ok", "APPROVE", "Aprovado"), ("ok", "REQUEST_CHANGES", "Alterações solicitadas"), ("ok", "none", "Concluída"),
+                ("ok", None, "Concluída"), ("ok", "failed", "Publicação falhou"), ("ok", "new-value", "Concluída"),
+                ("failed", "APPROVE", "Falhou"), ("skipped", None, "Pulada"), ("new-state", None, "Falhou")):
+            review = {"publication": publication} if publication else None
+            with self.subTest(state=state, publication=publication):
+                self.assertEqual(self.js(f"outcome({json.dumps({'state': state, 'review': review})})"), shown)
+
+    def test_durations_never_show_sixty_seconds(self):
+        self.assertEqual(self.js("[null, 0, 21.4, 59.7, 60.2, 80.1, 119.6, 125].map(duration)"),
+                         ["—", "0 s", "21,4 s", "1 min", "1 min", "1 min 20 s", "2 min", "2 min 5 s"])
+
+    def test_each_run_counts_once_on_its_local_day(self):
+        sample = [{"state": "ok", "at": "2026-12-23T01:00:00Z"}, {"state": "failed", "at": "2026-12-23T12:00:00Z"},
+                  {"state": "running", "at": "2026-12-23T12:00:00Z"}, {"state": "ok", "at": "2026-12-01T12:00:00Z"},
+                  {"state": "ok", "at": None}]
+        self.assertEqual(self.js(f"dailyCounts({json.dumps(sample)}, 2, new Date('2026-12-23T15:00:00Z'))"),
+                         [["2026-12-21", {"ok": 0, "other": 0, "failed": 0}], ["2026-12-22", {"ok": 1, "other": 0, "failed": 0}],
+                          ["2026-12-23", {"ok": 0, "other": 1, "failed": 1}]])
+
+
+class MarkupTests(unittest.TestCase):
+    def test_every_id_the_scripts_use_is_on_the_page(self):
+        page = set(re.findall(r'\bid="([^"]+)"', (WEB_DIR / "index.html").read_text("utf-8")))
+        used = {name for script in ("app.js", "activity.js")
+                for name in re.findall(r'\$\("([^"]+)"\)', (WEB_DIR / script).read_text("utf-8"))}
+        self.assertGreater(len(used), 50)
+        self.assertEqual(used - page, set())
 
 
 if __name__ == "__main__":

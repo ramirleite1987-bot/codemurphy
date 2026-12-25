@@ -12,7 +12,7 @@
 </head>
 <body>
   <aside class="side">
-    <div class="brand"><img src="/logo.svg" alt="" width="32" height="32"><div><b>CodeMurphy</b><small id="version"></small></div></div>
+    <div class="brand"><img src="/logo.svg" alt="" width="28" height="28"><b>CodeMurphy</b></div>
     <nav aria-label="Seções">
       <button type="button" data-tab="overview" class="active">Visão geral</button>
       <button type="button" data-tab="runs">Execuções</button>
@@ -21,53 +21,56 @@
       <button type="button" data-tab="models">Modelos</button>
       <button type="button" data-tab="install">Instalar</button>
     </nav>
-    <a id="dashboard-link" hidden target="_blank" rel="noopener noreferrer">Dashboard no PostHog ↗</a>
+    <div class="foot">
+      <a id="dashboard-link" hidden target="_blank" rel="noopener noreferrer">Dashboard no PostHog ↗</a>
+      <small id="version"></small>
+    </div>
   </aside>
   <main>
-    <div class="toolbar" id="filters">
-      <label>Período
-        <select id="m-days"><option value="7">7 dias</option><option value="30" selected>30 dias</option><option value="90">90 dias</option></select>
-      </label>
-      <label>Repositório <select id="m-repo"><option value="">Todos</option></select></label>
-      <button type="button" id="m-refresh">Atualizar</button>
-      <p id="a-status" class="status" role="status"></p>
-    </div>
+    <header class="top">
+      <h1 id="page-title">Visão geral</h1>
+      <div id="filters">
+        <p id="a-status" class="status" role="status"></p>
+        <select id="m-days" aria-label="Período"><option value="7">7 dias</option><option value="30" selected>30 dias</option><option value="90">90 dias</option></select>
+        <select id="m-repo" aria-label="Repositório"><option value="">Todos os repositórios</option></select>
+        <button type="button" id="m-refresh" class="square" aria-label="Atualizar" title="Atualizar"></button>
+      </div>
+    </header>
 
     <section id="tab-overview">
-      <h1>Visão geral</h1>
-      <div id="health"></div>
-      <h2>Execuções por dia</h2>
-      <div id="daily-chart" class="chart"></div>
-      <h2>Precisa de atenção</h2>
       <div id="attention"></div>
-      <h2>Revisões, custo e modelos</h2>
+      <div class="summary">
+        <div id="health"></div>
+        <div id="daily-chart" class="chart"></div>
+      </div>
+      <dl id="facts" class="facts"></dl>
       <p id="m-status" class="status"></p>
-      <div id="kpis"></div>
+      <div id="m-more"></div>
+      <div id="recent"></div>
       <div id="models-table"></div>
     </section>
 
     <section id="tab-runs" hidden>
-      <h1>Execuções</h1>
       <div class="toolbar">
         <div class="chips" id="run-states" role="group" aria-label="Filtrar por resultado"></div>
         <label class="grow">Buscar <input id="run-search" type="search" placeholder="PR, título, branch ou modelo" autocomplete="off"></label>
       </div>
       <div id="run-notes"></div>
       <div id="runs-table"></div>
+      <button type="button" id="runs-more" hidden>Mostrar mais</button>
     </section>
 
     <section id="tab-errors" hidden>
-      <div class="title"><h1>Erros</h1><button type="button" data-tools>Minhas ferramentas</button></div>
-      <p class="hint">Falhas das execuções do CodeMurphy, agrupadas por repositório e causa. Cada uma traz um prompt pronto para
-        abrir na sua ferramenta de código; você revisa antes de enviar.</p>
       <p id="errors-status" class="status"></p>
-      <div id="errors-list"></div>
+      <div class="split" id="errors-split" hidden>
+        <div id="errors-list"></div>
+        <article id="error-detail"></article>
+      </div>
     </section>
 
     <section id="tab-evaluate" hidden>
-      <h1>Avaliar respostas</h1>
-      <p class="hint">Uma IA à sua escolha confere cada achado que o CodeMurphy publicou em um PR: se está certo, se é útil, se a
-        severidade faz sentido e o que faltou. O diff do PR é enviado ao provedor escolhido.</p>
+      <p class="hint">Uma IA à sua escolha confere cada achado que o CodeMurphy publicou em um PR. O diff do PR é enviado ao
+        provedor escolhido.</p>
       <div class="card form">
         <div class="chips" role="group" aria-label="O que avaliar">
           <button type="button" data-source="pr" class="active">Revisão de um PR</button>
@@ -101,7 +104,6 @@
     </section>
 
     <section id="tab-models" hidden>
-      <h1>Modelos</h1>
       <div class="toolbar">
         <label>Repositório <select id="c-repo"></select></label>
         <button type="button" id="c-reload">Recarregar</button>
@@ -133,10 +135,10 @@
         <div id="approval" hidden>
           <div class="grid">
             <label>Score mínimo para aprovar <input id="ap-min" type="number" min="0" max="100" step="1"></label>
-            <label>Pontos por achado low <input id="ap-low" type="number" min="0" max="100" step="1"></label>
-            <label>Pontos por achado medium <input id="ap-medium" type="number" min="0" max="100" step="1"></label>
-            <label>Pontos por achado high <input id="ap-high" type="number" min="0" max="100" step="1"></label>
-            <label>Pontos por achado critical <input id="ap-critical" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado de severidade baixa <input id="ap-low" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado de severidade média <input id="ap-medium" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado de severidade alta <input id="ap-high" type="number" min="0" max="100" step="1"></label>
+            <label>Pontos por achado de severidade crítica <input id="ap-critical" type="number" min="0" max="100" step="1"></label>
           </div>
           <div class="grid">
             <label class="check"><input id="ap-addressed" type="checkbox"> Exigir comentários anteriores tratados</label>
@@ -147,17 +149,17 @@
           <p id="ap-preview" class="hint"></p>
         </div>
         <h2>Modelos</h2>
-        <p class="hint">Escolha o provedor e o modelo. No OpenCode Go a lista traz os modelos disponíveis agora.</p>
         <div id="models"></div>
-        <button type="button" id="add-model">+ Adicionar modelo</button>
+        <button type="button" id="add-model">Adicionar modelo</button>
         <h2>Chaves</h2>
         <p class="hint">Cada chave vai cifrada para os secrets do GitHub deste repositório na hora em que você grava, sem PR. O painel não guarda cópia.</p>
         <div id="secrets"></div>
+        <h2>Regras da revisão</h2>
         <div class="grid">
           <label>Modelo principal <select id="primary"></select></label>
           <label>Verificador (segunda opinião) <select id="verify"></select></label>
           <label>Severidade mínima
-            <select id="min-severity"><option>low</option><option>medium</option><option>high</option><option>critical</option></select>
+            <select id="min-severity"><option value="low">Baixa</option><option value="medium">Média</option><option value="high">Alta</option><option value="critical">Crítica</option></select>
           </label>
           <label>Confiança mínima <input id="min-confidence" type="number" min="0" max="1" step="0.05"></label>
           <label>Máx. comentários <input id="max-comments" type="number" min="0" max="50" step="1"></label>
@@ -178,7 +180,6 @@
     </section>
 
     <section id="tab-install" hidden>
-      <h1>Instalar</h1>
       <p class="hint">Instala o CodeMurphy em um repositório com um único PR: o workflow (Action fixada por SHA) e o
         <code>.codemurphy.json</code>. Os secrets que você informar são criptografados no servidor e gravados direto no
         GitHub; o painel não guarda nem mostra os valores.</p>
@@ -217,7 +218,7 @@
         <h2>O que o CodeMurphy faz na PR</h2>
         <div class="choices" id="w-publish">
           <label class="choice"><input type="radio" name="w-publish" value="observe" checked>
-            <b>Observação</b><span>Não posta nada; o resumo da execução mostra o que ele faria. Bom para começar.</span></label>
+            <b>Observação</b><span>Não posta nada; o resumo da execução mostra o que ele faria.</span></label>
           <label class="choice"><input type="radio" name="w-publish" value="comment">
             <b>Comentar</b><span>Publica os achados como comentários de revisão, sem veredito.</span></label>
           <label class="choice"><input type="radio" name="w-publish" value="approve-reject">
@@ -227,7 +228,7 @@
           <label class="check"><input id="w-approval" type="checkbox" checked> Decidir pelo score</label>
           <label>Score mínimo para aprovar <input id="w-score" type="number" min="0" max="100" step="1" value="80"></label>
           <label>Severidade mínima
-            <select id="w-severity"><option>low</option><option selected>medium</option><option>high</option><option>critical</option></select>
+            <select id="w-severity"><option value="low">Baixa</option><option value="medium" selected>Média</option><option value="high">Alta</option><option value="critical">Crítica</option></select>
           </label>
           <label>Onde os jobs rodam <select id="w-runner"></select></label>
           <label>Idioma dos comentários <input id="w-language" type="text" maxlength="80" value="Português do Brasil"></label>

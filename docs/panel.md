@@ -60,23 +60,25 @@ Escolha o repositório e o período para acompanhar o mesmo projeto ao longo do 
   total de linhas elegíveis. As linhas que mantiveram o resultado de uma revisão
   anterior (`review.reuse_unchanged`) contam como preparadas. Uma falha no provedor
   pode deixar a revisão incompleta mesmo quando todas as linhas foram preparadas.
-- **Confirmados / verificados** conta quantos achados o segundo modelo
+- **Confirmados pelo verificador** conta quantos achados o segundo modelo
   confirmou entre os candidatos avaliados em execuções sem falhas de chamada.
   O traço indica ausência de verificações válidas. Use o feedback humano
   e [casos rotulados](benchmark.md) para medir a utilidade e a precisão.
-- **Publicação** mostra o veredito quando a telemetria registrou uma aprovação
-  ou um pedido de alterações. As demais linhas mostram o estado da publicação.
+- **Resultado**, na lista de execuções, mostra o veredito quando a telemetria
+  registrou uma aprovação ou um pedido de alterações. As demais linhas mostram o
+  estado da publicação ou da execução.
 
 ## Execuções e erros
 
 O histórico vem do GitHub Actions, então inclui as execuções que falharam antes
 de enviar telemetria. Cada repositório mostra até 100 execuções no período. Com
 o PostHog, a lista ganha modelo, custo e achados, e os erros de modelo que o
-workflow tolerou também aparecem. **Detalhes** mostra jobs, mensagens e, enquanto
+workflow tolerou também aparecem. Clique na
+execução para ver jobs, mensagens e, enquanto
 o relatório existir como artifact (7 dias no workflow padrão), os achados.
 
 Em **Erros**, o painel lê as mensagens das 40 execuções concluídas mais recentes.
-"Falhou na última execução" significa que o erro apareceu na execução concluída
+"Falhando agora" significa que o erro apareceu na execução concluída
 mais recente do repositório. A causa provável é uma hipótese a partir da
 mensagem; o prompt pede que a ferramenta confirme nos logs.
 
@@ -86,7 +88,8 @@ mensagem; o prompt pede que a ferramenta confirme nos logs.
 | Gemini CLI, Antigravity CLI, OpenCode | Copia o comando de terminal com o prompt, porque o painel não tem um link documentado que leve o prompt até elas |
 
 Uma página não consegue detectar programas instalados: escolha os seus em
-**Minhas ferramentas**. O Claude Code só registra o link depois de ter sido usado
+**Outra ferramenta**, **Escolher minhas ferramentas**. O primeiro vira o botão
+principal. O Claude Code só registra o link depois de ter sido usado
 uma vez no computador, e abre no clone que ele já conhece do repositório.
 
 ## Avaliação avulsa
