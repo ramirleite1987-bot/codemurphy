@@ -122,6 +122,11 @@ def match_path(path, pattern):
 _SKIP_PATHS = {kind: re.compile("|".join(map(_path_regex, patterns))) for kind, patterns in SKIP_FILES.items()}
 
 
+def is_test(path):
+    """Whether a path is named like a test, with or without review.skip_files."""
+    return bool(_SKIP_PATHS["tests"].fullmatch(path))
+
+
 # Reasoning effort a model may be asked for. Reasoning tokens count against
 # max_output_tokens, so a reasoning model left at its default can end a batch
 # at the output limit before it writes the review.

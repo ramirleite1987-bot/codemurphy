@@ -219,6 +219,16 @@ Com ele, o PR pode ser aprovado sem que ninguém leia esses arquivos, e quem abr
 escolhe os nomes: código colocado em `generated/` ou `tests/` passa sem revisão. Se
 isso for um risco no projeto, exija revisão humana nesses caminhos.
 
+**O que o modelo não vê.** Isto vale para toda revisão, sem opção para ligar. Quando o
+PR muda testes que não vão para os modelos, por `exclude`, `include` ou `skip_files`,
+eles são avisados para não cobrar esses testes. Se mesmo assim um achado da categoria
+`tests` disser o que um deles faz, o achado é descartado e conta em
+`models.<id>.filtered`: quem responde isso é o CI do projeto. Ele só fica se a própria
+linha alterada citar o teste. Quando o pedido cita pelo caminho outro arquivo que o PR
+também mudou, por exemplo num comentário do código, esse nome vai em `also_changed`,
+para o modelo não dizer que o arquivo ficou desatualizado. A lista só repete nomes que
+já estão no pedido. Com `context.explore`, o que o modelo pode ler fica fora dos avisos.
+
 **Lotes maiores.** Cada lote repete as instruções, por isso lotes maiores custam
 menos por linha. O risco é o modelo não responder: alguns gastam toda a saída
 raciocinando e devolvem uma resposta vazia. Com `split_batches`, o lote que voltou
@@ -310,7 +320,7 @@ Para auditar a entrada, gere um relatório com `--format json --output review.js
 e examine `context_trace`:
 
 ```sh
-jq '.context_trace[] | {batch, diff_paths, references, explored, rules, reviewers, verifier}' review.json
+jq '.context_trace[] | {batch, diff_paths, also_changed, references, explored, rules, reviewers, verifier}' review.json
 ```
 
 Cada lote lista os arquivos e intervalos selecionados, o commit, os índices
