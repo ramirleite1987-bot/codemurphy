@@ -48,7 +48,7 @@ class ReviewTests(unittest.TestCase):
         def provider(model, system, data, timeout):
             seen[model.id] = (system, data)
             return Reply(json.dumps({"findings": [
-                finding(), finding(line=99), finding(quote="invented evidence"),
+                finding(), finding(line=99, quote="load(other)"), finding(quote="invented evidence"),
                 finding(citations=[{"id": "invented", "line": 1, "quote": "anything"}])]}), 100, 20)
         report = run_review(load_config({"models": models}),
                             [parse_patch("api.py", "@@ -8,2 +8,2 @@\n # prep\n-old()\n+load(record)")],

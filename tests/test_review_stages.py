@@ -135,7 +135,7 @@ class RepairTests(TestCase):
             self.assertNotIn("repaired", stats)
 
     def test_off_by_default(self):
-        report, seen = self.run_with([finding(line=9, quote="const a = 1;")], repair_findings=False)
+        report, seen = self.run_with([finding(line=9, quote="}")], repair_findings=False)
         self.assertEqual((report["findings"], len(seen)), ([], 1))
 
     def test_strict_schema_asks_for_the_correction_number(self):
@@ -193,13 +193,21 @@ class FactCheckTests(TestCase):
             self.assertEqual((len(report["findings"]), len(report["verification"]["unresolved_ids"])), (kept, 1 - kept))
 
     def test_a_malformed_answer_is_a_failed_verification(self):
-        report = self.check({"verdict": "maybe"})
-        self.assertEqual((report["verification"]["failed_requests"], report["findings"]), (1, []))
+        for answered in ({}, {"verdicts": {"id": "x"}}, []):
+            with self.assertRaises(ModelError):
+                judge(answered, {}, lambda path, side: ())
+        self.assertIsNone(find_evidence({"path": 1}, lambda path, side: ()))
 
-    def test_unknown_ids_are_refused(self):
-        with self.assertRaises(ModelError):
-            judge({"verdicts": [{"id": "x", "verdict": "confirmed"}]}, {}, lambda path: ())
-        self.assertIsNone(find_evidence({"path": 1}, lambda path: ()))
+    def test_a_wrong_row_counts_as_silence_about_its_finding_only(self):
+        self.assertEqual(self.check({"verdict": "maybe"})["verification"]["failed_requests"], 0)
+        items = {key: finding(id=key) for key in "ab"}
+        real = {"path": "a.ts", "line": 2, "quote": "socket.on('error', close);"}
+        refuted = {"verdict": "refuted", "reason": "Handled.", "evidence": real}
+        rows = [{"id": "zz", **refuted}, "junk", {"id": ["a"]}, {"id": "a", **refuted}, {"id": "b", **refuted},
+                {"id": "b", "verdict": "confirmed"}]
+        kept, disproved, reasons = judge({"verdicts": rows}, items, lambda path, side: [(2, "socket.on('error', close);")])
+        self.assertEqual([(x["id"], x["verdict"]) for x in kept], [("b", "unproven")])
+        self.assertEqual(([x["id"] for x in disproved], reasons), (["a"], {"refuted_by_verifier": 1}))
 
     def test_same_model_needs_an_explicit_policy_and_cannot_decide_alone(self):
         with self.assertRaisesRegex(ConfigError, "different model"):

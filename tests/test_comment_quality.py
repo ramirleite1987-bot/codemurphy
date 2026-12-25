@@ -105,17 +105,18 @@ class CommentQualityTests(unittest.TestCase):
                          "before_behavior": "The idempotency check reused the previous entry.",
                          "citations": [{"id": "project:1", "line": 45}]}
                 invalid_anchor = {**valid, "anchor_id": "D9999"}
-                invalid_ref = {**valid, "citations": [{"id": "project:1", "line": 44}]}
+                invalid_ref = {**valid, "title": "Other claim", "citations": [{"id": "project:1", "line": 44}]}
                 return Reply(json.dumps({"findings": [valid, invalid_anchor, invalid_ref]}), 80, 35)
-            [candidate] = payload["candidates"]
+            # The second reviewer judges a claim whose source does not exist by the code alone, without the source.
+            candidate, uncited = sorted(payload["candidates"], key=lambda x: x["title"])
+            self.assertEqual((uncited["title"], uncited["citations"]), ("Other claim", []))
             self.assertEqual(candidate["evidence"], "persist(row)")
             fields = schema["properties"]["confirmed"]["items"]["properties"]
             self.assertNotIn("quote", fields)
             return Reply(json.dumps({"confirmed": [{"id": candidate["id"]}]}), 60, 10)
 
         report = run_review(cfg, files, refs, provider=provider)
-        self.assertEqual(report["models"]["primary"]["rejected_reasons"],
-                         {"unknown_diff_anchor": 1, "unknown_context_line": 1})
+        self.assertEqual(report["models"]["primary"]["rejected_reasons"], {"unknown_diff_anchor": 1})
         [accepted] = publication_findings(report)
         self.assertEqual((accepted["path"], accepted["line"], accepted["citations"][0]["line"]),
                          ("src/import.py", 5, 45))
@@ -126,7 +127,7 @@ class CommentQualityTests(unittest.TestCase):
         invalid = [
             {**issue, "quote": "synthetic raw text that must not be retained"},
             {**issue, "citations": [{**issue["citations"][0], "quote": "Wrong context text"}]},
-            {**issue, "trigger": "a" * 801},
+            {**issue, "trigger": " "},
         ]
 
         def provider(model, system, data, timeout):
@@ -135,7 +136,7 @@ class CommentQualityTests(unittest.TestCase):
         report = run_review(cfg, files, refs, provider=provider)
         self.assertEqual(report["models"]["primary"]["rejected"], 3)
         self.assertEqual(report["models"]["primary"].get("rejected_reasons"),
-                         {"diff_quote_mismatch": 1, "context_quote_mismatch": 1, "too_long_trigger": 1})
+                         {"diff_quote_mismatch": 1, "context_quote_mismatch": 1, "missing_or_invalid_trigger": 1})
         self.assertNotIn("synthetic raw text that must not be retained", json.dumps(report))
 
     def test_context_trace_records_the_same_references_and_rules_used_by_both_reviewers(self):
@@ -196,7 +197,7 @@ class CommentQualityTests(unittest.TestCase):
         for label in ("Gatilho", "Impacto", "Correção sugerida", "Como verificar", "Referências"):
             self.assertIn(label, body)
 
-    def test_missing_reproduction_or_wrong_verifier_quote_withholds_findings(self):
+    def test_missing_reproduction_or_unclear_verifier_quote_withholds_findings(self):
         cfg, files, refs, issue = self.setup_review(verify_with="critic")
         invalid = {k: v for k, v in issue.items() if k != "verification"}
         def provider(model, system, data, timeout):
@@ -206,7 +207,9 @@ class CommentQualityTests(unittest.TestCase):
             return Reply(json.dumps({"confirmed": [{"id": candidate["id"], "quote": "invented"}]}), 100, 10)
         report = run_review(cfg, files, refs, provider=provider)
         self.assertEqual(report["models"]["primary"]["rejected"], 1)
-        self.assertEqual(report["verification"]["failed_requests"], 1)
+        [candidate] = report["candidates"]["primary"]
+        self.assertEqual((report["verification"]["failed_requests"], report["verification"]["unclear_ids"]),
+                         (0, [candidate["id"]]))
         self.assertEqual(publication_findings(report), [])
 
     def test_no_second_pass_without_candidates(self):
@@ -222,7 +225,7 @@ class CommentQualityTests(unittest.TestCase):
     def test_report_distinguishes_empty_responses_from_discarded_proposals(self):
         cfg, files, refs, issue = self.setup_review(verify_with="critic", min_confidence=.99)
         for proposals, expected in (([], "The primary reviewer returned no proposals."),
-                                    ([issue, {**issue, "quote": "wrong evidence"}],
+                                    ([issue, {**issue, "quote": "wrong evidence", "confidence": 1}],
                                      "Before verification: 1 rejected for invalid evidence or format, 1 filtered by policy.")):
             with self.subTest(proposals=len(proposals)):
                 def provider(model, system, data, timeout):
@@ -281,7 +284,7 @@ class CommentQualityTests(unittest.TestCase):
                 fields = schema["properties"]["findings"]["items"]
                 self.assertIn("verification", fields["required"])
                 return Reply(json.dumps({"findings": [issue]}), 100, 60)
-            self.assertEqual(schema["required"], ["confirmed"])
+            self.assertEqual(schema["required"], ["confirmed", "refuted"])
             [candidate] = json.loads(data)["candidates"]
             return Reply(json.dumps({"confirmed": [{"id": candidate["id"], "quote": "persist(row)"}]}), 30, 8)
         report = run_review(cfg, files, refs, provider=provider)

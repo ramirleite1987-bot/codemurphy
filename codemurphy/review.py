@@ -21,6 +21,7 @@ from .context import ReferenceIndex
 from .diff import halves, make_batches, scan_coverage, scan_lines
 from .explore import GUIDE, MAX_LINES, MAX_RESULT_CHARS, SUBMIT, Session, ToolError, converse
 from .providers import ModelError, Reply, call
+from .quotes import WHOLE, Quote, distinct
 from .redact import redact
 from .render import safe_replacement
 
@@ -101,8 +102,14 @@ Check that the stated trigger is reachable, the impact follows, severity is prop
 and the change and verification are actionable.
 Reject generic recommendations, missing preconditions, plausible-but-unproven defects, existing
 issues unrelated to the change, and claims that contradict the project's supplied contracts.
-Confirm only supported findings. If nothing is supported, return {"confirmed":[]}.
-Do not reword findings or invent IDs.
+List to yourself the facts each finding depends on: that a guard, handler, caller, type or value
+exists or is missing, that a line runs, that the old code behaved differently. Confirm only what
+the code you were given proves. A fact about code you were not given is unproven, however likely.
+Put a finding in refuted only when one line of that code contradicts a fact it needs: the "missing"
+guard or call is there, the "existing" code was removed, the condition cannot hold. Copy that line
+in evidence.quote exactly, with its path, line number and side: LEFT if this change removes the line,
+otherwise RIGHT. Doubt, low severity and preference are no refutation: leave out of both lists what
+you can neither prove nor disprove. Do not reword findings or invent IDs.
 """
 _REPAIR_SYSTEM = """
 Correction round: the user JSON now has corrections, the findings of your previous answer that failed validation, each
@@ -266,61 +273,110 @@ class FindingError(ValueError):
     """A fixed reason code; never contains model-generated prose."""
 
 
-def _text(obj, key, limit, *, strip=True):
+def _text(obj, key, limit, *, strip=True, clip=False):
     value = obj.get(key)
     if not isinstance(value, str) or not value.strip():
         raise FindingError(f"missing_or_invalid_{key}")
     if len(value) > limit:
-        raise FindingError(f"too_long_{key}")
+        if not clip:
+            raise FindingError(f"too_long_{key}")
+        value = value.strip()[:limit - 1].rsplit(maxsplit=1)[0] + "…"
     if any(0xD800 <= ord(c) <= 0xDFFF for c in value):
         raise FindingError(f"invalid_encoding_{key}")
     return value.strip() if strip else value
 
 
-def _relocate(anchor, path, side, quote, anchors):
-    """The changed line a finding quotes, when its number is wrong but the quote names exactly one line."""
-    if not isinstance(quote, str) or not quote.strip() or anchor is not None and anchor.text.strip() == quote.strip():
-        return anchor
-    hits = [line for line in anchors.values() if line.text.strip() == quote.strip()]
-    for narrower in (lambda line: line.path == path and line.side == side, lambda line: line.path == path,
-                     lambda line: True):
-        found = [line for line in hits if narrower(line)]
-        if found:
-            return found[0] if len(found) == 1 else anchor
-    return anchor
+def _number(value):
+    """A line number, also when the model wrote it as text."""
+    if isinstance(value, str) and value.strip().isdecimal() and len(value) < 10:
+        value = int(value)
+    return value if type(value) is int else None
+
+
+def _anchor(item, anchors, limit):
+    """The changed line a finding is about: the one it names or, if the quoted code is not there, the one that has it.
+
+    The quote decides, because models copy code better than they count lines. It is never a guess: among equal lines of
+    the same file the nearest wins, and elsewhere the code has to be in one place only.
+    """
+    number = _number(item.get("line"))
+    if number is None:
+        raise FindingError("invalid_diff_line")
+    path, side = _text(item, "path", 1024, strip=False), _text(item, "side", 5)
+    named, quote = anchors.get((path, side, number)), Quote(_text(item, "quote", limit))
+    if named and quote.fit(named.text):
+        return named
+    same = [line for line in anchors.values() if distinct(line.text) and quote.fit(line.text) == WHOLE]
+    if beside := [line for line in same if (line.path, line.side) == (path, side)]:
+        place = quote.find([(line.number, line.text) for line in beside], number)
+        same = [line for line in beside if line.number == place]
+    elif inside := [line for line in same if line.path == path]:
+        same = inside
+    if len(same) != 1:
+        raise FindingError("diff_quote_mismatch" if named else "unknown_diff_anchor")
+    return same[0]
+
+
+def _citation(cite, refs, anchor, config):
+    """The line of the supplied context that a finding cites, as the report shows it."""
+    number = _number(cite.get("line")) if isinstance(cite, dict) else None
+    if number is None:
+        raise FindingError("invalid_context_line")
+    ref = refs.get(_text(cite, "id", 80))
+    if ref is None:
+        raise FindingError("unknown_context_line")
+    if ref.applies_to and not any(match_path(anchor.path, pattern) for pattern in ref.applies_to):
+        raise FindingError("context_scope_mismatch")
+    lines = dict(enumerate(ref.text.split("\n"), ref.start_line))
+    text = lines.get(number, "")
+    if config.anchored_evidence:
+        if not text.strip():
+            raise FindingError("unknown_context_line")
+    else:
+        quote = Quote(_text(cite, "quote", 4000))
+        # The context comes as one text: the model has to count its lines to give a number.
+        if not text.strip() or not quote.fit(text):
+            place = quote.find(lines.items(), number)
+            if place is None:
+                raise FindingError("context_quote_mismatch" if text.strip() else "unknown_context_line")
+            number = place
+    return {"id": ref.id, "repo": ref.repo, "commit": ref.commit, "path": ref.path, "line": number}
+
+
+def _left_out(item, config, source, *, formal):
+    """Whether the project's own limits leave a finding out, whatever its evidence is."""
+    severity, confidence = item.get("severity"), item.get("confidence")
+    if severity in SEVERITIES and SEVERITIES.index(severity) < SEVERITIES.index(config.min_severity):
+        return True
+    # A primary model's confidence alone must not clear a serious risk for auto-approval.
+    escalate = formal and config.verify_with and source == config.primary and severity in ("high", "critical")
+    return type(confidence) in (int, float) and 0 <= confidence < config.min_confidence and not escalate
 
 
 def _validate(item, anchors, refs, config, source, *, formal=False):
     if not isinstance(item, dict):
         raise FindingError("invalid_finding")
-    if config.anchored_evidence:
-        anchor = anchors.get(_text(item, "anchor_id", 16))
-    else:
-        if type(item.get("line")) is not int:
-            raise FindingError("invalid_diff_line")
-        path, side = _text(item, "path", 1024, strip=False), _text(item, "side", 5)
-        anchor = anchors.get((path, side, item["line"]))
-        if config.repair_findings:
-            anchor = _relocate(anchor, path, side, item.get("quote"), anchors)
+    if _left_out(item, config, source, formal=formal):
+        return None
+    anchor = (anchors.get(_text(item, "anchor_id", 16)) if config.anchored_evidence else
+              _anchor(item, anchors, config.chunk_chars))
     if anchor is None:
         raise FindingError("unknown_diff_anchor")
-    if not config.anchored_evidence and _text(item, "quote", config.chunk_chars) != anchor.text.strip():
-        raise FindingError("diff_quote_mismatch")
     severity, category = item.get("severity"), item.get("category")
     confidence = item.get("confidence")
     if (severity not in SEVERITIES or category not in config.categories or type(confidence) not in (int, float)
             or not 0 <= confidence <= 1):
         raise FindingError("invalid_rubric")
-    title = redact(_text(item, "title", 160))
+    title = redact(_text(item, "title", 160, clip=True))
     structured = {}
     if config.structured_comments or any(k in item for k in ("trigger", "impact", "verification")):
-        structured = {k: redact(_text(item, k, 800)) for k in ("trigger", "impact", "verification")}
+        structured = {k: redact(_text(item, k, 800, clip=True)) for k in ("trigger", "impact", "verification")}
         if config.anchored_evidence:
-            structured["before_behavior"] = redact(_text(item, "before_behavior", 800))
+            structured["before_behavior"] = redact(_text(item, "before_behavior", 800, clip=True))
         detail = f"{structured['trigger']} {structured['impact']}"
     else:
-        detail = redact(_text(item, "detail", 1600))
-    suggestion = redact(_text(item, "suggestion", 1200))
+        detail = redact(_text(item, "detail", 1600, clip=True))
+    suggestion = redact(_text(item, "suggestion", 1200, clip=True))
     if config.github_suggestions and source == config.primary and safe_replacement(anchor, item.get("replacement")):
         structured["replacement"] = item["replacement"]
     raw_citations = item.get("citations", [])
@@ -328,24 +384,13 @@ def _validate(item, anchors, refs, config, source, *, formal=False):
         raise FindingError("invalid_citations")
     citations = []
     for cite in raw_citations:
-        if not isinstance(cite, dict) or type(cite.get("line")) is not int:
-            raise FindingError("invalid_context_line")
-        ref = refs.get(_text(cite, "id", 80))
-        pos = cite["line"] - ref.start_line if ref else -1
-        lines = ref.text.split("\n") if ref else []
-        if not 0 <= pos < len(lines) or not lines[pos].strip():
-            raise FindingError("unknown_context_line")
-        if ref.applies_to and not any(match_path(anchor.path, pattern) for pattern in ref.applies_to):
-            raise FindingError("context_scope_mismatch")
-        if not config.anchored_evidence and _text(cite, "quote", 4000) != lines[pos].strip():
-            raise FindingError("context_quote_mismatch")
-        citations.append({"id": ref.id, "repo": ref.repo, "commit": ref.commit,
-                          "path": ref.path, "line": cite["line"]})
-    # A primary model's confidence alone must not clear a serious risk for auto-approval.
-    escalate = formal and config.verify_with and source == config.primary and severity in ("high", "critical")
-    if (SEVERITIES.index(severity) < SEVERITIES.index(config.min_severity)
-            or (confidence < config.min_confidence and not escalate)):
-        return None
+        try:
+            citations.append(_citation(cite, refs, anchor, config))
+        except FindingError as exc:
+            # A second reviewer will ask for proof anyway: a miscopied source is no reason to lose the finding.
+            if not (config.verify_with and source == config.primary and "context" in str(exc) and
+                    str(exc) != "context_scope_mismatch"):
+                raise
     return _issue(anchor.path, anchor.side, anchor.number, anchor.text.strip(), category, severity, confidence,
                   title, detail, suggestion, citations, source, structured)
 
@@ -438,11 +483,14 @@ def publication_findings(report, scope="primary"):
 
 
 def unresolved_serious(issues, verification):
+    """The findings that hold an approval back: serious ones the second reviewer neither confirmed nor disproved with a
+    line of the code, and any other it gave no clear answer about."""
     if verification is None:
         return []
-    confirmed = set(verification["confirmed_ids"])
-    return sorted(issue["id"] for issue in issues
-                  if issue["severity"] in ("high", "critical") and issue["id"] not in confirmed)
+    settled = {*verification["confirmed_ids"], *(entry["id"] for entry in verification.get("refuted", ()))}
+    unclear = verification.get("unclear_ids", ())
+    return sorted(issue["id"] for issue in issues if issue["id"] not in settled and
+                  (issue["severity"] in ("high", "critical") or issue["id"] in unclear))
 
 
 def percentile95(values):
@@ -493,8 +541,9 @@ class _Row(NamedTuple):
     repaired: int
     # The request failed because of its size (providers.ModelError).
     too_much: bool = False
-    # Findings the fact checker disproved, with the evidence (review.verify_policy "refute").
+    # Of a verification: the findings it disproved, with the line that does, and the IDs it gave no clear answer about.
     refuted: tuple = ()
+    unclear: tuple = ()
 
 
 class _Outcome(NamedTuple):
@@ -745,6 +794,8 @@ class _Pack(NamedTuple):
     refs: dict
     # How a finding can name the test files of the change that the models do not see (_unseen_tests).
     unseen_tests: tuple = ()
+    # The paths of the whole change.
+    changed: tuple = ()
 
 
 def _diff(batch, config, anchor_ids):
@@ -829,7 +880,8 @@ def _pack(batch, config, references, *, pr_text=None, repository=None, plan=None
         **({"also_changed": named} if named else {}),
         "reviewers": {},
     }
-    return _Pack(tuple(batch), system, body, anchors, by_id, {x.id: x for x in relevant}, unseen_tests), trace
+    return _Pack(tuple(batch), system, body, anchors, by_id, {x.id: x for x in relevant}, unseen_tests,
+                 tuple(changed)), trace
 
 
 def _review_batch(model, pack, config, provider, deadline=None, *, formal=False, explorer=None, reported=None):
@@ -850,25 +902,6 @@ def _review_batch(model, pack, config, provider, deadline=None, *, formal=False,
                    if config.repair_findings else None)
     issues = [issue for issue in row.issues if not _guesses_test(issue, pack.unseen_tests)]
     return row._replace(issues=issues, filtered=row.filtered + len(row.issues) - len(issues))
-
-
-def _confirmation(content, candidates, *, anchored=False):
-    data = _json_answer(content)
-    rows = data.get("confirmed") if isinstance(data, dict) else None
-    if not isinstance(rows, list) or len(rows) > len(candidates):
-        raise ModelError("Invalid verification envelope")
-    confirmed = {}
-    for row in rows:
-        identifier = row.get("id") if isinstance(row, dict) else None
-        if not isinstance(identifier, str) or identifier not in candidates or identifier in confirmed:
-            raise ModelError("Unrecognized verification finding ID")
-        item = candidates[identifier]
-        if not anchored and (not isinstance(row.get("quote"), str) or row["quote"].strip() != item["evidence"]):
-            raise ModelError("Ungrounded verification evidence")
-        confirmed[identifier] = {**item, "replacement_approved": row.get("approve_replacement") is True
-                                 and "replacement" in item}
-    declined = len(candidates) - len(confirmed)
-    return list(confirmed.values()), Counter({"unconfirmed_by_verifier": declined} if declined else {}), 0
 
 
 # What a verification request adds to its batch, in characters: the candidates' files, and lines that mention their names.
@@ -1006,34 +1039,48 @@ def _verify_batch(model, pack, issues, config, provider, deadline=None, explorer
         prompt += ("Assess the proposed replacement separately. Set approve_replacement to true only if the "
                    "exact single line safely fixes the issue without other edits or side effects. Otherwise "
                    "set it to false, including when absent. You can still confirm the defect.\n")
-    schema = _object_schema({"confirmed": _list_schema(_object_schema(fields))})
-    prompt = _describe_rows(prompt, config) + "Return only " + json.dumps({"confirmed": [example]})
-    prompt += _POLICY + pack.system.rsplit(_POLICY, 1)[1]
-    return _request(model, prompt, _candidate_payload(pack, issues), config, provider,
-                    lambda body, _: _confirmation(body, candidates, anchored=config.anchored_evidence), schema, deadline,
-                    explorer)
+    schema = _object_schema({"confirmed": _list_schema(_object_schema(fields)), "refuted": _list_schema(factcheck.REFUTED)})
+    prompt = (_describe_rows(prompt, config) + 'If no list has findings, return {"confirmed":[],"refuted":[]}. Return only ' +
+              json.dumps({"confirmed": [example], "refuted": [factcheck.REFUTED_EXAMPLE]}))
+
+    def read_answer(answer, sources):
+        kept, refuted, unclear = factcheck.confirm(answer, candidates, sources, anchored=config.anchored_evidence)
+        reasons = Counter(refuted_by_verifier=len(refuted), unclear_verifier_answer=len(unclear))
+        reasons["unconfirmed_by_verifier"] = len(candidates) - len(kept) - reasons.total()
+        return kept, refuted, unclear, +reasons
+    return _verification_request(model, pack, issues, config, provider, deadline, explorer, prompt, schema, read_answer)
 
 
 def _fact_check_batch(model, pack, issues, config, provider, deadline=None, explorer=None):
-    """review.verify_policy "refute": the row also has the refutations with their evidence."""
+    """review.verify_policy "refute"."""
     candidates = {x["id"]: x for x in issues}
     prompt = _describe_rows(factcheck.SYSTEM, config) + (_CANDIDATE_GUIDE if explorer else "")
     if config.github_suggestions:
         prompt += ("Set approve_replacement to true only for a confirmed finding whose exact replacement line safely "
                    "fixes it without other edits or side effects.\n")
-    prompt += factcheck.example(config.github_suggestions) + _POLICY + pack.system.split(_POLICY, 1)[1]
-    refuted = []
+    weak = {x["id"] for x in issues if x["confidence"] < config.min_confidence}
+
+    def read_answer(answer, sources):
+        kept, refuted, reasons = factcheck.judge(answer, candidates, sources, must_confirm=weak)
+        return kept, refuted, (), Counter(reasons)
+    return _verification_request(model, pack, issues, config, provider, deadline, explorer,
+                                 prompt + factcheck.example(config.github_suggestions),
+                                 factcheck.verdict_schema(candidates, config.github_suggestions), read_answer)
+
+
+def _verification_request(model, pack, issues, config, provider, deadline, explorer, prompt, schema, read_answer):
+    """One request to the second reviewer. `read_answer(answer, sources)` says what it proves about the candidates."""
+    outcome = {}
 
     def parse(content, read):
-        repository = explorer.repository if explorer else None
-        sources = factcheck.code_sources(pack.lines, [*pack.refs.values(), *read.values()], repository)
-        weak = {x["id"] for x in issues if x["confidence"] < config.min_confidence}
-        kept, disproved, reasons = factcheck.judge(_json_answer(content), candidates, sources, must_confirm=weak)
-        refuted[:] = disproved
-        return kept, Counter(reasons), 0
-    row = _request(model, prompt, _candidate_payload(pack, issues), config, provider, parse,
-                   factcheck.verdict_schema(candidates, config.github_suggestions), deadline, explorer)
-    return row._replace(refuted=tuple(refuted))
+        sources = factcheck.code_sources(pack.lines, [*pack.refs.values(), *read.values()],
+                                         explorer.repository if explorer else None, pack.changed)
+        kept, refuted, unclear, reasons = read_answer(_json_answer(content), sources)
+        outcome.update(refuted=tuple(refuted), unclear=tuple(unclear))
+        return kept, reasons, 0
+    row = _request(model, prompt + _POLICY + pack.system.split(_POLICY, 1)[1], _candidate_payload(pack, issues), config,
+                   provider, parse, schema, deadline, explorer)
+    return row._replace(**outcome)
 
 
 class _Check(NamedTuple):
@@ -1072,18 +1119,19 @@ def _verification(pool, model, packs, issues, config, provider, deadline=None, e
                                         config.split_batches and _SPLIT_LEVELS)))
     completed = {index: job.result() for index, job in jobs}
     rows = [row for outcome in completed.values() for row in outcome.rows]
-    policy = {}
+    refuted = {x["id"]: x for row in rows for x in row.refuted}
+    unclear = sorted({key for row in rows for key in row.unclear})
+    doubts = {"refuted": [refuted[key] for key in sorted(refuted)], **({"unclear_ids": unclear} if unclear else {})}
     if config.verify_policy == "refute":
-        refuted = {x["id"]: x for row in rows for x in row.refuted}
-        policy = {"policy": "refute", "refuted": [refuted[key] for key in sorted(refuted)],
-                  "unproven_ids": sorted({x["id"] for row in rows for x in row.issues if x["verdict"] == "unproven"})}
+        doubts |= {"policy": "refute", "unproven_ids": sorted({x["id"] for row in rows for x in row.issues
+                                                               if x["verdict"] == "unproven"})}
     _, stats = _aggregate(model, list(completed.values()))
     ids = sorted({x["id"] for row in rows for x in row.issues})
     if config.github_suggestions:
         stats["approved_replacement_ids"] = sorted({x["id"] for row in rows for x in row.issues
                                                      if x["replacement_approved"]})
     return ({**stats, "reviewer": model.id, "checked": checked, "confirmed": len(ids),
-             "confirmed_ids": ids, "withheld": withheld, **policy},
+             "confirmed_ids": ids, "withheld": withheld, **doubts},
             {index: outcome.rows for index, outcome in completed.items()})
 
 

@@ -8,7 +8,7 @@ from .redact import redact
 
 # The publisher's reason when only these findings hold the approval back. The notice shows them in its place.
 UNCONFIRMED = "Unconfirmed serious findings require manual review before approval"
-# At most this many in the notice; the summary of the run has them all.
+# At most this many on the PR; the summary of the run has them all.
 _NOTICE_FINDINGS = 5
 
 
@@ -147,11 +147,18 @@ def verdict_summary(report, findings, posted):
     lines = [f"### CodeMurphy · {decision}", "", detail]
     if approval:
         lines += [""] + approval_lines(approval, pt=pt)
+    if disproved := _disproved(report, serious=True):
+        count = len(disproved)
+        lines += ["", f"O segundo revisor descartou {count} achado(s) grave(s) e mostrou a linha que desmente cada um:" if pt else
+                  f"The second reviewer dismissed {count} serious finding(s) and showed the line that disproves each one:", "",
+                  *_disproved_rows(disproved[:_NOTICE_FINDINGS], pt=pt)]
+        if (more := count - _NOTICE_FINDINGS) > 0:
+            lines.append(f"- Mais {more} no resumo da execução." if pt else f"- {more} more in the summary of the run.")
     for note in _not_reviewed(report, pt=pt):
         lines += ["", note]
     if report.get("warnings"):
-        lines.append("Confira os avisos de contexto no resumo da execução." if pt
-                     else "See the run summary for context warnings.")
+        lines += ["", "Confira os avisos de contexto no resumo da execução." if pt else
+                  "See the run summary for context warnings."]
     return "\n".join(lines) + "\n"
 
 
@@ -166,17 +173,44 @@ def nothing_eligible(report):
     return report.get("mode") != "static" and bool(cov.get("files")) and cov["files"] == left_out
 
 
+def _serious(issue):
+    return issue["severity"] in ("high", "critical")
+
+
+def _proposed(report):
+    """The findings of the primary reviewer, before the second one looked at them."""
+    return (report.get("candidates") or {}).get(report.get("primary"), ())
+
+
+def _disproved(report, *, serious=False):
+    """The findings the second reviewer dismissed, the worst first, each with its entry: a reason and a line of code."""
+    entries = {entry["id"]: entry for entry in (report.get("verification") or {}).get("refuted", ())}
+    return [(issue, entries[issue["id"]]) for issue in _proposed(report)
+            if issue["id"] in entries and (_serious(issue) or not serious)]
+
+
+def _disproved_rows(disproved, *, pt=False):
+    for issue, entry in disproved:
+        found = entry["evidence"]
+        removed = (" (removida)" if pt else " (removed)") if found.get("side") == "LEFT" else ""
+        reason = f": {plain(entry['reason'])}" if entry["reason"].strip() else "."
+        code = found["quote"] if len(found["quote"]) <= 160 else found["quote"][:159] + "…"
+        yield (f"- {plain(issue['path'])}:{issue['line']} · **{plain(issue['title'])}** ({plain(issue['severity'])}){reason} "
+               f"{'Linha' if pt else 'Line'}: {plain(found['path'])}:{found['line']}{removed} · {plain(code)}")
+
+
 def _unconfirmed(report):
-    """The serious findings that hold an approval back until a person looks at them."""
+    """The findings that hold an approval back until a person looks at them."""
     ids = set((report.get("verification") or {}).get("unresolved_ids", ()))
-    return [issue for issue in (report.get("candidates") or {}).get(report.get("primary"), ()) if issue["id"] in ids]
+    return [issue for issue in _proposed(report) if issue["id"] in ids]
 
 
 def _unconfirmed_reason(issues, source, pt):
-    rows = [f"{len(issues)} achado(s) grave(s) sem confirmação do segundo revisor. Podem estar errados: confira antes "
-            "de aprovar." if pt else
-            f"{len(issues)} serious finding(s) that the second reviewer did not confirm. They may be wrong: check them "
-            "before approving."]
+    serious = all(map(_serious, issues))
+    rows = [f"{len(issues)} achado(s){' grave(s)' if serious else ''} sem confirmação do segundo revisor. Podem estar errados: "
+            "confira antes de aprovar." if pt else
+            f"{len(issues)}{' serious' if serious else ''} finding(s) that the second reviewer did not confirm. They may be "
+            "wrong: check them before approving."]
     for issue in issues[:_NOTICE_FINDINGS]:
         place = f"{plain(issue['path'])}:{issue['line']}"
         # A removed line is not in the reviewed commit, so there is nothing to link to.
@@ -337,9 +371,16 @@ def markdown(report, *, summary=False, issues=None):
             lines.append(f"\nSecond review ({reviewer}): "
                          f"{verification['confirmed']}/{verification['checked']} confirmed, "
                          f"{verification['failed_requests']} failed batches, {verification['withheld']} beyond the cap.")
-            if verification.get("policy") == "refute":
-                lines.append(f"{len(verification['refuted'])} findings were disproved by the code; "
-                             f"{len(verification['unproven_ids'])} of the kept ones could not be proved or disproved.")
+            if verification.get("unproven_ids"):
+                lines.append(f"{len(verification['unproven_ids'])} of the kept findings could not be proved or disproved.")
+            if verification.get("unclear_ids"):
+                lines.append(f"The answer about {len(verification['unclear_ids'])} finding(s) was not clear, so they count as "
+                             "not confirmed.")
+            if verification.get("refuted"):
+                lines.append(f"{len(verification['refuted'])} finding(s) were disproved by a line of the code.")
+                # In comment mode the summary goes to the PR, where a dismissed finding is only noise.
+                if not summary or "unresolved_ids" in verification and not report["private_context"]:
+                    lines += ["", *_disproved_rows(_disproved(report)), ""]
             if (billed := verification.get("billed_usd")) is not None:
                 lines.append(f"Second review billed: USD {billed:.6f}.")
         if report["mode"] == "compare":
