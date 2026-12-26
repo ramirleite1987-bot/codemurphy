@@ -163,6 +163,15 @@ class DisprovedReviewTests(TestCase):
         invented = self.review(issue, Leak=("refuted", {"reason": "Sure.", "evidence": {**self.LISTENER, "quote": "never();"}}))
         self.assertEqual(len(invented["verification"]["unresolved_ids"]), 1)
 
+    def test_a_long_reason_ends_at_a_whole_word_and_shows_that_it_was_cut(self):
+        for reason in ("The listener is registered in the next line. " * 12, "x" * 500):
+            report = self.review(finding(title="Leak"), Leak=("refuted", {"reason": reason, "evidence": self.LISTENER}))
+            [entry] = report["verification"]["refuted"]
+            kept = entry["reason"].removesuffix("…")
+            self.assertNotEqual(kept, entry["reason"])
+            self.assertTrue(360 < len(entry["reason"]) <= 400, len(entry["reason"]))
+            self.assertTrue(reason.startswith(kept + (" " if " " in reason else "x")), kept[-30:])
+
     def test_an_unclear_answer_costs_one_finding_and_holds_the_approval_for_it(self):
         issues = [finding(title="One"), finding(line=3, quote="const token = read();", title="Two", severity="medium")]
         report = self.review(*issues, One=("confirmed", {"quote": "const a = 1;"}), Two=("confirmed", {"quote": "read(token)"}))

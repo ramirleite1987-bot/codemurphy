@@ -121,7 +121,11 @@ def _refutation(row, item, sources):
     evidence, reason = find_evidence(row.get("evidence"), sources), row.get("reason")
     if evidence is None or (evidence["path"], evidence.get("side"), evidence["line"]) == (item["path"], "LEFT", item["line"]):
         return None  # The removed line a finding is about is what it says was lost, not a reply to it.
-    return {"id": item["id"], "reason": redact(reason)[:400] if isinstance(reason, str) else "", "evidence": evidence}
+    reason = redact(reason.strip()) if isinstance(reason, str) else ""
+    if len(reason) > 400:
+        # People read it in the review of the PR, so it stops at a whole word and shows that there was more.
+        reason = reason[:399].rsplit(maxsplit=1)[0] + "…"
+    return {"id": item["id"], "reason": reason, "evidence": evidence}
 
 
 def confirm(answer, candidates, sources, *, anchored=False):
