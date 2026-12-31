@@ -65,7 +65,7 @@ Projetos que seguem [o exemplo com settings](../examples/github-review-settings.
           review-mode: approve-reject
           publish-scope: primary
           incremental: 'false'
-          cline-api-key: ${{ secrets.CLINE_API_KEY }}
+          opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
 ```
 
 4. No `.codemurphy.json` da branch base, ative a regra de aprovação. Com um único modelo (sem `verify_with`), use `require_verifier: false`:

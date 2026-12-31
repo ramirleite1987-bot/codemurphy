@@ -118,7 +118,7 @@ class NoticeTests(TestCase):
         code, report, reviews, [(_, _, body)] = self.run_cli(
             files=[TEST_MODE], reply=review_provider(1, failure="check"), **SECOND)
         self.assertEqual((code, reviews, len(report["verification"]["unresolved_ids"])), (2, [], 1))
-        self.assertIn("- A verification request failed\n", body)
+        self.assertIn("- 1 de 1 chamadas ao segundo revisor falharam.\n", body)
         self.assertNotIn("grave", body)
 
     def test_a_confirmed_finding_is_a_review_and_not_a_notice(self):

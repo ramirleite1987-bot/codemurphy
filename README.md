@@ -446,8 +446,10 @@ nesses casos. Trate o JSON de revisão como código-fonte ao retê-lo. A Action
 entrega `report-path` no runner e não envia o arquivo para um serviço de
 armazenamento automaticamente.
 
-Para usar a assinatura ClinePass, use `"provider": "cline"` com um modelo
-`cline-pass/...` e passe a chave criada em app.cline.bot (Settings, API Keys)
+A Cline [encerra a ClinePass e os créditos em 15/01/2027](https://docs.cline.bot/joining-replit)
+e já não vende nem renova: para um projeto novo, use outro provedor. Quem ainda tem
+a assinatura ClinePass usa `"provider": "cline"` com um modelo
+`cline-pass/...` e passa a chave criada em app.cline.bot (Settings, API Keys)
 pelo input `cline-api-key`, exposto como `CLINE_API_KEY`. O CodeMurphy chama
 `https://api.cline.bot/api/v1` com o cabeçalho `X-Response-Format: openai`.
 A Cline não oferece o pedido de retenção zero que o perfil OpenRouter exige:
@@ -464,8 +466,9 @@ Para usar a assinatura [OpenCode Go](https://opencode.ai/docs/go/), use
 `"provider": "opencode-go"` com o ID do modelo (por exemplo `glm-5.3`) e passe a
 chave pelo input `opencode-api-key`, exposto como `OPENCODE_API_KEY`. No painel,
 basta colar a chave e escolher o modelo na lista, que traz os disponíveis no
-momento. O CodeMurphy chama `https://opencode.ai/inference/go/openai/v1` e envia o
-cabeçalho `x-opencode-session`, que o Go exige. A retenção de dados varia por modelo
+momento. Os modelos DeepSeek só respondem se a conta liberar a região **Global** em
+Settings › Privacy › Regions. O CodeMurphy chama `https://opencode.ai/inference/go/openai/v1`
+e envia o cabeçalho `x-opencode-session`, que o Go exige. A retenção de dados varia por modelo
 e o painel mostra a de cada um; o consumo segue os limites da assinatura (5 horas,
 semana e mês). A OpenCode descreve o Go como feito para agentes de código e monitora
 o tráfego. Requer a versão 0.12.0. Veja [o perfil de exemplo](examples/opencode-go.json).
@@ -507,7 +510,10 @@ Para manter a revisão curta e evitar reprocessar o mesmo PR, configure em
 Quando uma execução com publicação termina sem revisão (limite de linhas, diff
 que não coube, nenhum arquivo dentro de `include`, falha do modelo ou limite por
 hora), o CodeMurphy deixa um comentário no PR com o motivo e o link da execução. É um só comentário por PR,
-atualizado a cada push e marcado como concluído quando a revisão sai.
+atualizado a cada push e marcado como concluído quando a revisão sai. Quando uma chamada ao
+modelo falha, o motivo diz a causa conhecida: conta sem plano ativo, região do modelo não
+liberada, chave recusada, falta de créditos, limite de uso, tempo esgotado e outras. O texto
+que o provedor respondeu nunca aparece no comentário nem no log.
 
 Uma chamada que falha com HTTP 5xx é repetida uma vez, após 1 segundo, se o prazo
 ainda deixar tempo. Com HTTP 429 (limite de uso do provedor), ela espera cada vez mais,

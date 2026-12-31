@@ -556,12 +556,12 @@ async function loadWizard() {
     status("w-status", error.message, "error");
     return;
   }
-  const presets = Object.entries(wiz.options.presets);
-  options($("w-preset"), [...presets.map(([k]) => k), "custom"], "cline-deepseek",
+  const presets = Object.entries(wiz.options.presets); // the panel sends the default one first
+  options($("w-preset"), [...presets.map(([k]) => k), "custom"], presets[0][0],
     { ...Object.fromEntries(presets.map(([k, v]) => [k, v.label])), custom: "Personalizado" });
   options($("w-verifier"), ["", ...presets.map(([k]) => k)], "",
     { "": "nenhum", ...Object.fromEntries(presets.map(([k, v]) => [k, v.label])) });
-  options($("w-provider"), Object.keys(wiz.options.providers), "cline", PROVIDER_LABELS);
+  options($("w-provider"), Object.keys(wiz.options.providers), presets[0][1].provider, PROVIDER_LABELS);
   options($("w-runner"), wiz.options.runners, "github", RUNNER_LABELS);
   $("w-posthog-host").value = wiz.options.posthog_ingest;
   applyPreset();

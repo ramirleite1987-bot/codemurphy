@@ -14,6 +14,7 @@ import re
 import threading
 import unicodedata
 
+from .causes import diagnose
 from .panel_api import PanelError
 from .redact import redact
 
@@ -30,47 +31,6 @@ STATES = {"success": "ok", "skipped": "skipped", "neutral": "skipped", "cancelle
           "action_required": "cancelled",
           **dict.fromkeys(FAILED, "failed")}
 
-# (pattern, kind, title, likely cause). First match wins; texts are shown in the panel and in the prompt.
-CAUSES = tuple((re.compile(pattern, re.IGNORECASE), kind, title, cause) for pattern, kind, title, cause in (
-    (r"startup_failure", "workflow", "O workflow não iniciou",
-     "O GitHub recusou o arquivo do workflow ou o gatilho antes de criar qualquer job. Em repositório público, "
-     "pull_request_target é bloqueado; também pode ser YAML inválido ou uma Action não permitida."),
-    (r"not accessible by integration|installation token|publication token", "permission", "Falta permissão ou o GitHub App",
-     "O token do job não tem a permissão necessária, ou o GitHub App do CodeMurphy não está instalado ou configurado "
-     "neste repositório."),
-    (r"HTTP 40[13]", "key", "Chave do provedor recusada",
-     "A chave do provedor de IA no secret do repositório é inválida, foi revogada ou não tem acesso ao modelo "
-     "(no OpenCode Go, também quando a assinatura não está ativa)."),
-    (r"secret is empty|Missing environment variable", "key", "Falta a chave do provedor",
-     "O secret com a chave do provedor de IA está vazio ou não existe neste repositório."),
-    (r"HTTP 402", "credits", "Sem créditos no provedor", "A conta do provedor de IA está sem saldo para este modelo."),
-    (r"HTTP 404", "model", "Modelo não encontrado", "O ID do modelo na configuração não existe mais neste provedor."),
-    (r"HTTP 429", "rate", "Limite de uso do provedor", "O provedor recusou por excesso de requisições ou de cota."),
-    (r"empty response|returned no answer|output token limit", "tokens", "O modelo ficou sem tokens de saída",
-     "O modelo gastou o limite de saída, em geral com raciocínio. Lotes menores (review.chunk_chars), mais "
-     "max_output_tokens ou outro modelo costumam resolver."),
-    (r"HTTP 5\d\d", "provider", "Falha no provedor de IA", "O provedor respondeu com erro interno; pode ser passageiro."),
-    (r"deadline|timed_out|timeout|maximum execution time|Network or TLS", "time", "Tempo esgotado ou falha de rede",
-     "A chamada ou o job passou do tempo limite, ou a rede do runner falhou."),
-    (r"Malformed review JSON|Invalid (review|verification) envelope|Unrecognized provider response", "format",
-     "Resposta do modelo fora do formato",
-     "O modelo não devolveu o JSON esperado. json_schema ou json_mode, ou outro modelo, costumam resolver."),
-    (r"Partial coverage:", "coverage", "Parte do diff não foi verificada",
-     "Linhas do PR ficaram fora da verificação: um arquivo grande demais, para o qual o GitHub não envia o patch "
-     "(em geral um lockfile), ou um diff maior que os limites da revisão. Arquivo gerado entra em review.exclude, na "
-     "configuração da branch base: mudar só no PR não tem efeito."),
-    (r"No reviewable files:", "scope", "Nenhum arquivo do PR entra na revisão",
-     "As regras review.include e review.exclude deixaram todos os arquivos alterados de fora, então o modelo não foi "
-     "chamado. Se eles devem ser revisados, inclua os caminhos em review.include, na configuração da branch base: mudar "
-     "só no PR não tem efeito."),
-    (r"Approval withheld:", "unconfirmed", "Achado grave sem confirmação",
-     "O segundo revisor não confirmou um achado alto ou crítico, então o CodeMurphy não aprovou o PR nem publicou uma revisão. "
-     "Não é falha da execução: o aviso no PR e o resumo da execução dizem onde está o achado, para alguém decidir se ele procede."),
-    (r"lost communication|runner has received a shutdown|no space left", "runner", "Falha no runner",
-     "O runner caiu, ficou sem disco ou perdeu a conexão durante o job."),
-))
-UNKNOWN = ("other", "Erro na execução", "Causa ainda não identificada: comece pelos logs da execução.")
-
 
 def clean(text, limit=MAX_MESSAGE):
     """Redacted text safe to show and to place in a prompt or a shell command: no control or bidi characters."""
@@ -78,10 +38,6 @@ def clean(text, limit=MAX_MESSAGE):
                    for c in redact(str(text or "")))
     text = " ".join(text.split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
-
-
-def diagnose(message):
-    return next(((kind, title, cause) for pattern, kind, title, cause in CAUSES if pattern.search(message)), UNKNOWN)
 
 
 def _date(value):

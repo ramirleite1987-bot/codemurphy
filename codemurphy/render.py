@@ -4,6 +4,7 @@ import re
 import unicodedata
 from urllib.parse import quote
 
+from .causes import request_causes
 from .redact import redact
 
 # The publisher's reason when only these findings hold the approval back. The notice shows them in its place.
@@ -223,6 +224,13 @@ def _unconfirmed_reason(issues, source, pt):
     return "\n  - ".join(rows)
 
 
+def _failed_requests(failed, requests, errors, pt, *, second=False):
+    text = (f"{failed} de {requests} chamadas ao {'segundo revisor' if second else 'modelo'} falharam" if pt else
+            f"{failed} of {requests} {'requests to the second reviewer' if second else 'model requests'} failed")
+    causes = "; ".join(request_causes(errors, pt))
+    return f"{text}: {causes}." if causes else f"{text}."
+
+
 def notice_reasons(report, language="English", *, fallback=None):
     """Why a run ended without a review, from the facts in its report. `fallback` is the publisher's own reason."""
     pt = _portuguese(language)
@@ -252,8 +260,10 @@ def notice_reasons(report, language="English", *, fallback=None):
     models = (report.get("models") or {}).values()
     failed, requests = (sum(m.get(key) or 0 for m in models) for key in ("failed_requests", "requests"))
     if failed:
-        reasons.append(f"{failed} de {requests} chamadas ao modelo falharam." if pt else
-                       f"{failed} of {requests} model requests failed.")
+        reasons.append(_failed_requests(failed, requests, [x for m in models for x in m.get("errors") or ()], pt))
+    verification = report.get("verification") or {}
+    if failed := verification.get("failed_requests"):
+        reasons.append(_failed_requests(failed, verification["requests"], verification.get("errors") or (), pt, second=True))
     if rejected := ((report.get("models") or {}).get(report.get("primary")) or {}).get("rejected"):
         reasons.append(f"{rejected} achado(s) do modelo vieram sem evidência válida no diff." if pt else
                        f"{rejected} model finding(s) had no valid evidence in the diff.")

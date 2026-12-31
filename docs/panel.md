@@ -171,10 +171,9 @@ A aba **Instalar** leva cinco passos:
    escrever (filtrados por `install.owners`, quando definido) e mostra a branch
    base, se o workflow e o `.codemurphy.json` já existem e a versão do
    CodeMurphy que será fixada.
-2. **Modelo**: um ponto de partida (Cline Pass DeepSeek com os ajustes que
-   funcionam no leadman, OpenAI, Anthropic, OpenRouter ou OpenCode Go) ou provedor e modelo
-   livres, mais um verificador opcional. Cada chave pode ser colada aqui; em
-   branco, mantém a que já existe no repositório.
+2. **Modelo**: um ponto de partida (OpenCode Go, OpenAI, Anthropic, OpenRouter ou, até
+   15/01/2027, Cline Pass) ou provedor e modelo livres, mais um verificador opcional.
+   Cada chave pode ser colada aqui; em branco, mantém a que já existe no repositório.
 3. **Publicação**: observação (não posta nada), comentários ou aprovar ou
    solicitar alterações pelo score; severidade mínima, runner e idioma. Em
    observação com score, o resumo da execução mostra se o CodeMurphy aprovaria.

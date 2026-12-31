@@ -15,8 +15,13 @@ _TOO_MUCH_STATUSES = frozenset({413, 504})
 EMPTY_RESPONSE_ERROR = ("Model returned no answer: its output tokens went to reasoning "
                         "(provider reported an empty response); use a non-reasoning model or more output tokens")
 TIMEOUT_ERROR = "The provider did not answer within the timeout"
+# The refusals http.py recognizes: each one is fixed in a different place, and causes.py explains them to the person.
+_REFUSALS = {"no_plan": "the account has no active plan for this model",
+             "region": "the account does not allow the region that hosts this model",
+             "firewall": "a firewall in front of the provider blocked the request"}
 
 
+# OpenCode Go requires it, and some firewalls block the name that Python sends by default.
 USER_AGENT = f"codemurphy/{__version__}"
 # OpenCode Go requires a stable session ID per conversation, to route it and reuse the prompt cache. The batches of
 # one review share their instructions, so the whole process is one session. Random: it says nothing about the repository.
@@ -121,7 +126,7 @@ def call(model, system, data, timeout, *, schema=None, key=None, tools=None):
     key = key or (os.environ.get(model.api_key_env) if model.api_key_env else None)
     if model.api_key_env and not key:
         raise ModelError(f"Missing environment variable {model.api_key_env}")
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": USER_AGENT}
     payload = {"model": model.model, model.token_parameter: model.max_output_tokens,
                "messages": [{"role": "user", "content": data}] if tools is None else
                            (_anthropic_messages if model.provider == "anthropic" else _openai_messages)(data)}
@@ -144,7 +149,6 @@ def call(model, system, data, timeout, *, schema=None, key=None, tools=None):
             # Without it the Cline API answers non-streaming requests in its own shape.
             headers["X-Response-Format"] = "openai"
         if model.provider == "opencode-go":
-            headers["User-Agent"] = USER_AGENT
             headers["x-opencode-session"] = SESSION_ID
         payload["messages"].insert(0, {"role": "system", "content": system})
         if tools is not None:
@@ -176,8 +180,10 @@ def call(model, system, data, timeout, *, schema=None, key=None, tools=None):
             # The model used its whole output budget (usually on reasoning) and wrote no answer; the same
             # request would do it again, so it is not retried.
             raise ModelError(EMPTY_RESPONSE_ERROR, too_much=True) from None
-        raise ModelError(TIMEOUT_ERROR if exc.reason == "timeout" else str(exc), retryable=exc.status in RETRYABLE_STATUSES,
-                         status=exc.status, retry_after=exc.retry_after,
+        text = TIMEOUT_ERROR if exc.reason == "timeout" else str(exc)
+        if refusal := _REFUSALS.get(exc.reason):
+            text += f": {refusal}"
+        raise ModelError(text, retryable=exc.status in RETRYABLE_STATUSES, status=exc.status, retry_after=exc.retry_after,
                          too_much=exc.reason == "timeout" or exc.status in _TOO_MUCH_STATUSES) from None
     try:
         usage = result.get("usage") or {}

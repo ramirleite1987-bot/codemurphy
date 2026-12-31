@@ -47,12 +47,12 @@ PROVIDERS = {
 PROVIDER_SINCE = {"opencode-go": (0, 12, 0)}
 # Settings for any model of the provider: most OpenCode Go models reason before answering, which takes tokens and time.
 PROVIDER_DEFAULTS = {"opencode-go": {"entry": {"max_output_tokens": 32000}, "review": {"timeout": 300}}}
-# Starting points the wizard offers. Each is a model entry (without id) plus review settings it needs.
+# Starting points the wizard offers, the default first. Each is a model entry (without id) plus review settings it needs.
 PRESETS = {
-    "cline-deepseek": {
-        "label": "Cline Pass · DeepSeek v4.1 Flash", "provider": "cline", "model": "cline-pass/deepseek-v4.1-flash",
-        "entry": {"json_schema": True, "max_output_tokens": 64000, "reasoning_effort": "minimal"},
-        "review": {"chunk_chars": 3000, "timeout": 300}},
+    # The wizard replaces the model with one picked from the live list (catalog.py).
+    "opencode-go": {
+        "label": "OpenCode Go · modelo da assinatura", "provider": "opencode-go", "model": "glm-5.3",
+        **PROVIDER_DEFAULTS["opencode-go"]},
     "openai-mini": {
         "label": "OpenAI · gpt-5-mini", "provider": "openai-compatible", "model": "gpt-5-mini",
         "entry": {"reasoning_effort": "low", "max_output_tokens": 6000}, "review": {}},
@@ -66,10 +66,12 @@ PRESETS = {
     "openrouter-claude": {
         "label": "OpenRouter · Claude Sonnet 4.6", "provider": "openrouter", "model": "anthropic/claude-sonnet-4.6",
         "entry": {"token_parameter": "max_tokens", "json_schema": True, "max_output_tokens": 4000}, "review": {}},
-    # The wizard replaces the model with one picked from the live list (catalog.py).
-    "opencode-go": {
-        "label": "OpenCode Go · modelo da assinatura", "provider": "opencode-go", "model": "glm-5.3",
-        **PROVIDER_DEFAULTS["opencode-go"]},
+    # No longer sold or renewed since 2026-12-16 (https://docs.cline.bot/joining-replit).
+    "cline-deepseek": {
+        "label": "Cline Pass · DeepSeek v4.1 Flash (acaba em 15/01/2027)",
+        "provider": "cline", "model": "cline-pass/deepseek-v4.1-flash",
+        "entry": {"json_schema": True, "max_output_tokens": 64000, "reasoning_effort": "minimal"},
+        "review": {"chunk_chars": 3000, "timeout": 300}},
 }
 
 

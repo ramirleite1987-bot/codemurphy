@@ -386,7 +386,8 @@ class PanelInstallTests(unittest.TestCase):
         self.assertEqual(data["panel_has"], {"app_private_key": True, "app_client_id": True,
                                              "posthog_project_key": False})
         self.assertNotIn("PEM-SECRET", json.dumps(data))
-        self.assertIn("cline-deepseek", data["presets"])
+        # The wizard starts from the first one: a plan that anyone can still buy.
+        self.assertEqual(next(iter(data["presets"])), "opencode-go")
 
     def test_owner_allowlist_and_models_tab_access(self):
         p = self.make(Fake())

@@ -8,6 +8,9 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 # Error bodies are never returned or logged; only these known markers are recognized in them.
 _ERROR_MARKERS = {b"empty response content": "empty_response"}
+# Why a provider refused (HTTP 403). OpenCode Go sends the first three; Cloudflare, in front of many providers, the last.
+_REFUSAL_MARKERS = {b"subscription required": "no_plan", b"regionerror": "region", b"requires explicit opt in": "region",
+                    b'"cloudflare_error"': "firewall"}
 
 
 class RequestError(RuntimeError):
@@ -24,7 +27,8 @@ def _error_reason(exc):
         head = exc.read(4096).lower()
     except (OSError, ValueError, http.client.HTTPException):
         return None
-    return next((reason for marker, reason in _ERROR_MARKERS.items() if marker in head), None)
+    markers = _ERROR_MARKERS | (_REFUSAL_MARKERS if exc.code == 403 else {})
+    return next((reason for marker, reason in markers.items() if marker in head), None)
 
 
 class NoRedirect(HTTPRedirectHandler):
