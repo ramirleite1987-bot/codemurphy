@@ -103,6 +103,7 @@ class NoticeCauseTests(TestCase):
                 ("HTTP 401", "chave do provedor recusada"), ("HTTP 403", "chave do provedor recusada"),
                 ("Missing environment variable OPENCODE_API_KEY", "falta a chave do provedor"),
                 ("HTTP 402", "sem créditos no provedor"), ("HTTP 404", "modelo não encontrado"),
+                ("HTTP 400", "pedido recusado pelo provedor"), ("HTTP 422", "pedido recusado pelo provedor"),
                 ("HTTP 429 (after 5 retries)", "limite de uso do provedor"),
                 ("HTTP 503 (after a retry)", "falha no provedor de IA"),
                 ("The provider did not answer within the timeout", "tempo esgotado ou falha de rede"),

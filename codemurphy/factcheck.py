@@ -134,9 +134,10 @@ def confirm(answer, candidates, sources, *, anchored=False):
     A wrong row costs only its own finding. What it left unclear is neither a yes nor a no: a mistaken quote, both
     answers at once or, when a row names no candidate, every finding the answer says nothing about.
     """
-    rows = answer.get("confirmed") if isinstance(answer, dict) else None
-    disproved = answer.get("refuted", []) if isinstance(answer, dict) else None
-    if not isinstance(rows, list) or not isinstance(disproved, list):
+    answer = answer if isinstance(answer, dict) else {}
+    rows, disproved = answer.get("confirmed", []), answer.get("refuted", [])
+    # A model may leave out the list that is empty. An answer with neither says nothing.
+    if not answer.keys() & {"confirmed", "refuted"} or not isinstance(rows, list) or not isinstance(disproved, list):
         raise ModelError("Invalid verification envelope")
     confirmed, refuted, unclear, lost = {}, {}, set(), False
     for row in rows:

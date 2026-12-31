@@ -14,7 +14,7 @@ import time
 from . import installer
 from .config import ConfigError, SEVERITIES, load_config, repo_name, sensitive_path
 from .panel_api import PanelError
-from .providers import ModelError, call
+from .providers import ModelError, call, read_object
 from .redact import redact
 from .runs import clean
 
@@ -144,9 +144,8 @@ def _diff(files):
 
 def parse(content, ids):
     """Validated verdicts by finding ID. An unknown ID or verdict is dropped, never guessed."""
-    match = re.search(r"\{.*\}", content or "", re.DOTALL)
     try:
-        data = json.loads(match[0]) if match else None
+        data = read_object(content or "")
     except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):

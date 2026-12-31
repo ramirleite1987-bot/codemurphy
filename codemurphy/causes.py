@@ -25,6 +25,10 @@ _CAUSES = tuple((re.compile(pattern, re.IGNORECASE), *texts) for pattern, *texts
      "the provider refused the key"),
     (r"secret is empty|Missing environment variable", "key", "Falta a chave do provedor",
      "O secret com a chave do provedor de IA está vazio ou não existe neste repositório.", "the provider key is missing"),
+    (r"HTTP 4(?:00|22)", "request", "Pedido recusado pelo provedor",
+     "O provedor de IA não aceitou o pedido, quase sempre por uma opção do modelo na configuração: veja json_schema, "
+     "json_mode, reasoning_effort e max_output_tokens. Os modelos DeepSeek do OpenCode Go não aceitam json_schema nem "
+     "json_mode.", "the provider refused the request"),
     (r"HTTP 402", "credits", "Sem créditos no provedor", "A conta do provedor de IA está sem saldo para este modelo.",
      "no credits left with the provider"),
     (r"HTTP 404", "model", "Modelo não encontrado", "O ID do modelo na configuração não existe mais neste provedor.",
@@ -40,7 +44,8 @@ _CAUSES = tuple((re.compile(pattern, re.IGNORECASE), *texts) for pattern, *texts
      "A chamada ou o job passou do tempo limite, ou a rede do runner falhou.", "timeout or network failure"),
     (r"Malformed review JSON|Invalid (review|verification) envelope|Unrecognized provider response", "format",
      "Resposta do modelo fora do formato",
-     "O modelo não devolveu o JSON esperado. json_schema ou json_mode, ou outro modelo, costumam resolver.",
+     "O modelo não devolveu o JSON esperado. json_schema ou json_mode, se o provedor aceitar, ou outro modelo costumam "
+     "resolver.",
      "the model answered in another format"),
     (r"Partial coverage:", "coverage", "Parte do diff não foi verificada",
      "Linhas do PR ficaram fora da verificação: um arquivo grande demais, para o qual o GitHub não envia o patch "

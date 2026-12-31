@@ -10,7 +10,7 @@ import json
 import re
 
 from .patience import Patient
-from .providers import ModelError, call
+from .providers import ModelError, call, read_object
 from .redact import redact
 
 APPROVE, REQUEST_CHANGES = "APPROVE", "REQUEST_CHANGES"
@@ -195,9 +195,8 @@ def judge(rows, files, model, config, provider=None):
 
 
 def _answers(content):
-    text = re.sub(r"\A```(?:json)?\s*\n(.*)\n```\s*\Z", r"\1", (content or "").strip(), flags=re.I | re.S)
     try:
-        obj = json.loads(text)
+        obj = read_object(content or "")
     except (ValueError, RecursionError):
         raise ModelError("Malformed thread re-check JSON") from None
     items = obj.get("threads") if isinstance(obj, dict) else None

@@ -21,7 +21,7 @@ from .context import ReferenceIndex
 from .diff import halves, make_batches, scan_coverage, scan_lines
 from .explore import GUIDE, MAX_LINES, MAX_RESULT_CHARS, SUBMIT, Session, ToolError, converse
 from .patience import Patient
-from .providers import ModelError, Reply, call
+from .providers import ModelError, Reply, call, read_object
 from .quotes import WHOLE, Quote, distinct, is_comment
 from .redact import redact
 from .render import safe_replacement
@@ -403,12 +403,10 @@ def _validate(item, anchors, refs, config, source, *, formal=False):
 
 
 def _json_answer(content):
-    content = re.sub(r"\A```(?:json)?\s*\n(.*)\n```\s*\Z", r"\1", content.strip(),
-                     flags=re.IGNORECASE | re.DOTALL)
     try:
-        return json.loads(content)
+        return read_object(content)
     except (ValueError, RecursionError):
-        raise ModelError("Malformed review JSON", too_much=not content) from None
+        raise ModelError("Malformed review JSON", too_much=not content.strip()) from None
 
 
 def _result(content, anchors, refs, config, source, *, formal=False, failures=None):

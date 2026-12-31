@@ -383,7 +383,8 @@ Use `reasoning_effort` (`none`, `minimal`, `low`, `medium` ou `high`) para
 limitá-lo; no OpenRouter o texto do raciocínio não volta na resposta. A opção
 não existe para a API da Anthropic.
 Configure `json_mode: true` no modelo quando o endpoint compatível aceitar
-`response_format: json_object` (por exemplo, Ollama).
+`response_format: json_object` (por exemplo, Ollama). Sem essa opção e sem `json_schema`,
+só o prompt pede o JSON, e o CodeMurphy ignora o que o modelo escrever em volta dele.
 Os relatórios separam linhas preparadas, arquivos excluídos, lotes que
 falharam, respostas sem propostas, propostas descartadas e confirmações.
 Se o provedor informar que atingiu o teto de saída, o lote falha com esse
@@ -467,7 +468,8 @@ Para usar a assinatura [OpenCode Go](https://opencode.ai/docs/go/), use
 chave pelo input `opencode-api-key`, exposto como `OPENCODE_API_KEY`. No painel,
 basta colar a chave e escolher o modelo na lista, que traz os disponíveis no
 momento. Os modelos DeepSeek só respondem se a conta liberar a região **Global** em
-Settings › Privacy › Regions. O CodeMurphy chama `https://opencode.ai/inference/go/openai/v1`
+Settings › Privacy › Regions, e recusam `json_schema` e `json_mode` com HTTP 400: deixe os
+dois de fora, porque o prompt já pede o JSON. O CodeMurphy chama `https://opencode.ai/inference/go/openai/v1`
 e envia o cabeçalho `x-opencode-session`, que o Go exige. A retenção de dados varia por modelo
 e o painel mostra a de cada um; o consumo segue os limites da assinatura (5 horas,
 semana e mês). A OpenCode descreve o Go como feito para agentes de código e monitora

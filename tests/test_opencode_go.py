@@ -47,6 +47,8 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual((sent["body"]["model"], sent["body"]["reasoning_effort"]), ("glm-5.3", "low"))
         self.assertEqual((reply.input_tokens, reply.output_tokens), (8, 4))
         again = self.send(go_model())[2]
+        # Its DeepSeek models refuse response_format: only the prompt asks for JSON, unless the model has an option for it.
+        self.assertNotIn("response_format", sent["body"])
         self.assertTrue(sent["headers"]["x-opencode-session"])
         self.assertEqual(sent["headers"]["x-opencode-session"], again["headers"]["x-opencode-session"])
 

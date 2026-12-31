@@ -62,6 +62,12 @@ class Reply:
 _REPLAYED = ("content", "tool_calls", "reasoning_content", "reasoning", "reasoning_details")
 
 
+def read_object(text):
+    """The JSON object of an answer. Not every provider takes response_format (the DeepSeek models of OpenCode Go refuse
+    it), and without it a model may write a code fence or a sentence around the object."""
+    return json.loads(text[text.find("{"):text.rfind("}") + 1])
+
+
 def _tokens(value):
     return value if type(value) is int and 0 <= value <= 100_000_000 else None
 
